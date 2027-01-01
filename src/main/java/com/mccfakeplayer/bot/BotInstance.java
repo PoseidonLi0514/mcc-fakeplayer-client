@@ -29,6 +29,7 @@ public final class BotInstance {
     public volatile String attackMode = "stopped";
     public volatile String useMode = "stopped";
     public volatile String lastAttack = "idle";
+    public volatile String lastUse = "idle";
     public volatile BotInventoryData lastInventory = BotInventoryData.empty();
 
     public BotInstance(
@@ -68,6 +69,7 @@ public final class BotInstance {
         if (data.has("attackMode") && data.get("attackMode").isJsonPrimitive()) this.attackMode = data.get("attackMode").getAsString();
         if (data.has("useMode") && data.get("useMode").isJsonPrimitive()) this.useMode = data.get("useMode").getAsString();
         if (data.has("lastAttack") && data.get("lastAttack").isJsonPrimitive()) this.lastAttack = data.get("lastAttack").getAsString();
+        if (data.has("lastUse") && data.get("lastUse").isJsonPrimitive()) this.lastUse = data.get("lastUse").getAsString();
     }
 
     public void updateFromInventory(BotInventoryData inv) {

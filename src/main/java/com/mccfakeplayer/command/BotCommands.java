@@ -83,7 +83,8 @@ public final class BotCommands {
                     for (BotInstance b : bots) {
                         ctx.getSource().sendFeedback(Component.literal(
                                 "  §e" + b.name + " §7[" + b.status + "] 坐标: " + b.formattedPosition()
-                                        + " 攻击:" + b.attackMode + "(" + b.lastAttack + ") 使用:" + b.useMode));
+                                        + " 攻击:" + b.attackMode + "(" + b.lastAttack + ")"
+                                        + " 使用:" + b.useMode + "(" + b.lastUse + ")"));
                     }
                     return bots.size();
                 }))
