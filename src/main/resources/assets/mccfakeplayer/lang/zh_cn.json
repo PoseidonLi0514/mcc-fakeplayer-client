@@ -1,0 +1,8 @@
+{
+  "key.category.mccfakeplayer.main": "MCC 假人客户端",
+  "key.mccfakeplayer.open_manager": "打开假人管理界面",
+  "key.mccfakeplayer.open_config": "打开 MCC 配置界面",
+  "screen.mccfakeplayer.config.title": "MCC 无头客户端配置",
+  "screen.mccfakeplayer.manager.title": "MCC 假人管理",
+  "screen.mccfakeplayer.inventory.title": "假人背包 - %s"
+}

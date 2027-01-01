@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "mccfakeplayer",
+  "version": "${version}",
+  "name": "MCC FakePlayer Client",
+  "description": "Client-side fake player alternative powered by headless MCC 2.0 (offline spawn, batch /tpahere, look/attack/use, GCA-style inventory editor).",
+  "authors": ["mccfakeplayer"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.mccfakeplayer.MccFakePlayerClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "minecraft": "~26.3",
+    "fabric-api": "*",
+    "java": ">=25"
+  }
+}

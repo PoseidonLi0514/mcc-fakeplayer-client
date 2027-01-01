@@ -1,0 +1,8 @@
+{
+  "key.category.mccfakeplayer.main": "MCC FakePlayer",
+  "key.mccfakeplayer.open_manager": "Open Bot Manager",
+  "key.mccfakeplayer.open_config": "Open MCC Config",
+  "screen.mccfakeplayer.config.title": "MCC Headless Client Config",
+  "screen.mccfakeplayer.manager.title": "MCC Bot Manager",
+  "screen.mccfakeplayer.inventory.title": "Bot Inventory - %s"
+}

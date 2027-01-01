@@ -1,0 +1,148 @@
+package com.mccfakeplayer.gui;
+
+import com.mccfakeplayer.config.ModConfig;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.network.chat.Component;
+
+/**
+ * Simple configuration GUI for pointing the mod at the headless MCC 2.0 executable
+ * and configuring default bot behavior.
+ */
+public final class MccConfigScreen extends Screen {
+    private final Screen parent;
+    private EditBox pathBox;
+    private EditBox prefixBox;
+    private EditBox delayBox;
+    private boolean defaultTpHere;
+    private boolean autoAcceptTpa;
+    private boolean autoReconnect;
+    private String statusMessage = "";
+    private int statusColor = 0xFFAAAAAA;
+
+    public MccConfigScreen(Screen parent) {
+        super(Component.translatable("screen.mccfakeplayer.config.title"));
+        this.parent = parent;
+        ModConfig cfg = ModConfig.get();
+        this.defaultTpHere = cfg.defaultTpHere;
+        this.autoAcceptTpa = cfg.autoAcceptTpa;
+        this.autoReconnect = cfg.autoReconnect;
+    }
+
+    @Override
+    protected void init() {
+        ModConfig cfg = ModConfig.get();
+        int centerX = this.width / 2;
+        int y = 44;
+
+        this.pathBox = new EditBox(this.font, centerX - 150, y, 240, 20, Component.literal("MCC Executable Path"));
+        this.pathBox.setMaxLength(512);
+        this.pathBox.setValue(cfg.mccPath);
+        this.addRenderableWidget(this.pathBox);
+
+        this.addRenderableWidget(Button.builder(Component.literal("检测路径"), btn -> {
+            cfg.mccPath = this.pathBox.getValue().trim();
+            if (cfg.isMccPathValid()) {
+                this.statusMessage = "✓ 路径有效";
+                this.statusColor = 0xFF55FF55;
+            } else {
+                this.statusMessage = "✗ 未找到可执行文件 (请填写 Mcc.Cli / Mcc.Cli.exe 或 .dll 路径)";
+                this.statusColor = 0xFFFF5555;
+            }
+        }).bounds(centerX + 96, y, 54, 20).build());
+
+        y += 38;
+        this.prefixBox = new EditBox(this.font, centerX - 150, y, 140, 20, Component.literal("Bot Name Prefix"));
+        this.prefixBox.setMaxLength(12);
+        this.prefixBox.setValue(cfg.botPrefix);
+        this.addRenderableWidget(this.prefixBox);
+
+        this.delayBox = new EditBox(this.font, centerX + 10, y, 140, 20, Component.literal("tpahere Delay (ms)"));
+        this.delayBox.setMaxLength(6);
+        this.delayBox.setValue(String.valueOf(cfg.tpHereDelayMs));
+        this.addRenderableWidget(this.delayBox);
+
+        y += 32;
+        this.addRenderableWidget(Button.builder(toggleLabel("生成后默认 TP 过来", this.defaultTpHere), btn -> {
+            this.defaultTpHere = !this.defaultTpHere;
+            btn.setMessage(toggleLabel("生成后默认 TP 过来", this.defaultTpHere));
+        }).bounds(centerX - 150, y, 300, 20).build());
+
+        y += 24;
+        this.addRenderableWidget(Button.builder(toggleLabel("假人自动同意 /tpa 与 /tpahere", this.autoAcceptTpa), btn -> {
+            this.autoAcceptTpa = !this.autoAcceptTpa;
+            btn.setMessage(toggleLabel("假人自动同意 /tpa 与 /tpahere", this.autoAcceptTpa));
+        }).bounds(centerX - 150, y, 300, 20).build());
+
+        y += 24;
+        this.addRenderableWidget(Button.builder(toggleLabel("断线自动重连", this.autoReconnect), btn -> {
+            this.autoReconnect = !this.autoReconnect;
+            btn.setMessage(toggleLabel("断线自动重连", this.autoReconnect));
+        }).bounds(centerX - 150, y, 300, 20).build());
+
+        y += 34;
+        this.addRenderableWidget(Button.builder(Component.literal("保存配置"), btn -> {
+            saveFromUi();
+            this.statusMessage = "✓ 已保存到 config/mccfakeplayer.json";
+            this.statusColor = 0xFF55FF55;
+        }).bounds(centerX - 150, y, 96, 20).build());
+
+        this.addRenderableWidget(Button.builder(Component.literal("假人管理"), btn -> {
+            saveFromUi();
+            Minecraft.getInstance().gui.setScreen(new BotManagerScreen(this.parent));
+        }).bounds(centerX - 48, y, 96, 20).build());
+
+        this.addRenderableWidget(Button.builder(Component.literal("关闭"), btn -> {
+            saveFromUi();
+            this.onClose();
+        }).bounds(centerX + 54, y, 96, 20).build());
+    }
+
+    private void saveFromUi() {
+        ModConfig cfg = ModConfig.get();
+        cfg.mccPath = this.pathBox.getValue().trim();
+        cfg.botPrefix = this.prefixBox.getValue().trim();
+        try {
+            cfg.tpHereDelayMs = Integer.parseInt(this.delayBox.getValue().trim());
+        } catch (NumberFormatException ignored) {
+        }
+        cfg.defaultTpHere = this.defaultTpHere;
+        cfg.autoAcceptTpa = this.autoAcceptTpa;
+        cfg.autoReconnect = this.autoReconnect;
+        cfg.save();
+    }
+
+    private static Component toggleLabel(String name, boolean value) {
+        return Component.literal(name + ": " + (value ? "§a开" : "§c关"));
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        graphics.fill(0, 0, this.width, this.height, 0xC0101010);
+        int centerX = this.width / 2;
+
+        graphics.centeredText(this.font, this.title, centerX, 16, 0xFFFFFFFF);
+        graphics.text(this.font, Component.literal("MCC 2.0 可执行文件路径 (支持 Mcc.Cli.exe / Mcc.Cli / Mcc.Cli.dll):"),
+                centerX - 150, 32, 0xFFCCCCCC);
+        graphics.text(this.font, Component.literal("假人名称前缀:"), centerX - 150, 70, 0xFFCCCCCC);
+        graphics.text(this.font, Component.literal("批量 tpahere 间隔(ms):"), centerX + 10, 70, 0xFFCCCCCC);
+
+        if (!this.statusMessage.isEmpty()) {
+            graphics.centeredText(this.font, Component.literal(this.statusMessage), centerX, 224, this.statusColor);
+        }
+
+        graphics.centeredText(this.font,
+                Component.literal("§7提示: 所有假人默认使用离线模式启动，无需正版校验。路标模式可关闭默认 TP。"),
+                centerX, this.height - 20, 0xFFAAAAAA);
+
+        super.extractRenderState(graphics, mouseX, mouseY, delta);
+    }
+
+    @Override
+    public void onClose() {
+        Minecraft.getInstance().gui.setScreen(this.parent);
+    }
+}

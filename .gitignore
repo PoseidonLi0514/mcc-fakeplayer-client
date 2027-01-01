@@ -1,0 +1,13 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Runtime / IDE
+run/
+.idea/
+*.iml
+.vscode/
+*.log
+.DS_Store
+Thumbs.db
