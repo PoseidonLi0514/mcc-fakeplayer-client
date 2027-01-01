@@ -1,8 +1,11 @@
 package com.mccfakeplayer;
 
+import com.mccfakeplayer.bot.BotInstance;
 import com.mccfakeplayer.bot.BotManager;
 import com.mccfakeplayer.command.BotCommands;
 import com.mccfakeplayer.config.ModConfig;
+import com.mccfakeplayer.gui.BotEnderChestScreen;
+import com.mccfakeplayer.gui.BotInventoryScreen;
 import com.mccfakeplayer.gui.BotManagerScreen;
 import com.mccfakeplayer.gui.MccConfigScreen;
 import com.mojang.blaze3d.platform.InputConstants;
@@ -11,8 +14,13 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.player.Player;
 
 /**
  * Client-side Fabric 26.3 entrypoint for MCC FakePlayer.
@@ -25,7 +33,6 @@ public final class MccFakePlayerClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
-        // Ensure config file exists on startup.
         ModConfig.get();
 
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
@@ -42,6 +49,27 @@ public final class MccFakePlayerClient implements ClientModInitializer {
 
         ClientCommandRegistrationCallback.EVENT.register((dispatcher, registryAccess) ->
                 BotCommands.register(dispatcher));
+
+        // GCA-style in-world interaction: right-click a managed bot -> Inventory, Shift+right-click -> Ender Chest.
+        UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
+            if (!world.isClientSide() || hand != InteractionHand.MAIN_HAND || !ModConfig.get().rightClickBotGui) {
+                return InteractionResult.PASS;
+            }
+            if (!(entity instanceof Player targetPlayer)) {
+                return InteractionResult.PASS;
+            }
+            BotInstance bot = BotManager.get().getBot(targetPlayer.getGameProfile().name());
+            if (bot == null || !bot.isAlive()) {
+                return InteractionResult.PASS;
+            }
+
+            Minecraft mc = Minecraft.getInstance();
+            boolean openEnderChest = player.isShiftKeyDown();
+            mc.execute(() -> mc.gui.setScreen(openEnderChest
+                    ? new BotEnderChestScreen(null, bot)
+                    : new BotInventoryScreen(null, bot)));
+            return InteractionResult.CONSUME;
+        });
 
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             while (openManagerKey.consumeClick()) {

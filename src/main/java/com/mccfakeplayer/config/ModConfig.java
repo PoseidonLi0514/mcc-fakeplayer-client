@@ -20,7 +20,7 @@ public final class ModConfig {
             .getConfigDir()
             .resolve("mccfakeplayer.json");
 
-    /** Path to Mcc.Cli executable (e.g. C:\mcc\Mcc.Cli.exe, /path/to/Mcc.Cli, or Mcc.Cli.dll). */
+    /** Path to Mcc.BotServer executable (e.g. Mcc.BotServer.exe, Mcc.BotServer, or Mcc.BotServer.dll). */
     public String mccPath = "";
 
     /** Optional prefix prepended when spawning bots via GUI/commands. */
@@ -32,13 +32,19 @@ public final class ModConfig {
     /** Delay in milliseconds between batch /tpahere commands. */
     public int tpHereDelayMs = 400;
 
-    /** Whether MCC bots auto-accept /tpa and /tpahere requests from the owning player. */
+    /** Whether bots auto-accept /tpa and /tpahere requests from the owning player. */
     public boolean autoAcceptTpa = true;
 
-    /** Whether spawned MCC bots should auto-reconnect on disconnect. */
+    /** Whether spawned bots should auto-reconnect on disconnect. */
     public boolean autoReconnect = false;
 
-    /** Extra CLI arguments passed to Mcc.Cli (optional, whitespace-separated). */
+    /** Server command used to open a bot's Ender Chest container GUI (default: /enderchest). */
+    public String enderChestCommand = "/enderchest";
+
+    /** GCA-style in-world interaction: right-click a managed bot for inventory, Shift+right-click for ender chest. */
+    public boolean rightClickBotGui = true;
+
+    /** Extra CLI arguments passed to Mcc.BotServer (optional, whitespace-separated). */
     public String extraArgs = "";
 
     private static ModConfig instance;
@@ -71,6 +77,14 @@ public final class ModConfig {
         if (mccPath == null) mccPath = "";
         if (botPrefix == null) botPrefix = "";
         if (extraArgs == null) extraArgs = "";
+        if (enderChestCommand == null || enderChestCommand.isBlank()) {
+            enderChestCommand = "/enderchest";
+        } else {
+            enderChestCommand = enderChestCommand.trim();
+            if (!enderChestCommand.startsWith("/")) {
+                enderChestCommand = "/" + enderChestCommand;
+            }
+        }
         tpHereDelayMs = Math.max(50, Math.min(10_000, tpHereDelayMs));
     }
 
@@ -85,7 +99,7 @@ public final class ModConfig {
 
     /**
      * Resolves the launch command prefix for {@link ProcessBuilder} from {@link #mccPath}.
-     * Handles direct executables ({@code Mcc.Cli.exe}/{@code Mcc.Cli}), {@code dotnet <dll>},
+     * Handles direct executables ({@code Mcc.BotServer.exe}/{@code Mcc.BotServer}), {@code dotnet <dll>},
      * and bare {@code .dll} paths.
      */
     public List<String> resolveLaunchPrefix() {

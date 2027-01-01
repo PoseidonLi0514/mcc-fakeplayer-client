@@ -2,18 +2,15 @@ package com.mccfakeplayer.bot;
 
 import com.google.gson.JsonObject;
 
-import java.nio.file.Path;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Runtime state and handle for a single spawned headless MCC 2.0 bot process.
+ * Runtime state and handle for a single bot managed inside the shared {@code Mcc.BotServer} daemon.
  */
 public final class BotInstance {
     public final String name;
     public final String serverAddress;
-    public final Path configDir;
-    public final Process process;
-    public final BotControlClient control;
     public final AtomicBoolean tpHerePending;
 
     public volatile String status = "STARTING";
@@ -26,29 +23,49 @@ public final class BotInstance {
     public volatile float health = 20;
     public volatile int food = 20;
     public volatile int heldSlot = 0;
+    public volatile boolean sneaking = false;
     public volatile String attackMode = "stopped";
     public volatile String useMode = "stopped";
     public volatile String lastAttack = "idle";
     public volatile String lastUse = "idle";
+    public volatile String lastRespawn = "none";
+    public volatile String lastError = "";
+    public volatile int openContainerWindowId = 0;
+    public volatile String openContainerTitle = "";
     public volatile BotInventoryData lastInventory = BotInventoryData.empty();
+    public volatile BotContainerData lastContainer = BotContainerData.closed();
 
-    public BotInstance(
-            String name,
-            String serverAddress,
-            Path configDir,
-            Process process,
-            BotControlClient control,
-            boolean tpHereOnJoin) {
+    public BotInstance(String name, String serverAddress, boolean tpHereOnJoin) {
         this.name = name;
         this.serverAddress = serverAddress;
-        this.configDir = configDir;
-        this.process = process;
-        this.control = control;
         this.tpHerePending = new AtomicBoolean(tpHereOnJoin);
     }
 
     public boolean isAlive() {
-        return process != null && process.isAlive();
+        return BotManager.get().isDaemonConnected()
+                && !"STOPPED".equalsIgnoreCase(status)
+                && !"REMOVED".equalsIgnoreCase(status)
+                && !"EXITED".equalsIgnoreCase(status);
+    }
+
+    public BotControlClient daemon() {
+        return BotManager.get().daemon();
+    }
+
+    public boolean isConnected() {
+        BotControlClient client = daemon();
+        return client != null && client.isConnected();
+    }
+
+    public CompletableFuture<JsonObject> refreshStatus() {
+        BotControlClient client = daemon();
+        if (client == null || !client.isConnected()) {
+            return CompletableFuture.failedFuture(new IllegalStateException("Daemon not connected."));
+        }
+        return client.status(name).thenApply(json -> {
+            updateFromStatus(json);
+            return json;
+        });
     }
 
     public void updateFromStatus(JsonObject data) {
@@ -66,10 +83,19 @@ public final class BotInstance {
         if (data.has("health") && data.get("health").isJsonPrimitive()) this.health = data.get("health").getAsFloat();
         if (data.has("food") && data.get("food").isJsonPrimitive()) this.food = data.get("food").getAsInt();
         if (data.has("heldSlot") && data.get("heldSlot").isJsonPrimitive()) this.heldSlot = data.get("heldSlot").getAsInt();
+        if (data.has("sneaking") && data.get("sneaking").isJsonPrimitive()) this.sneaking = data.get("sneaking").getAsBoolean();
         if (data.has("attackMode") && data.get("attackMode").isJsonPrimitive()) this.attackMode = data.get("attackMode").getAsString();
         if (data.has("useMode") && data.get("useMode").isJsonPrimitive()) this.useMode = data.get("useMode").getAsString();
         if (data.has("lastAttack") && data.get("lastAttack").isJsonPrimitive()) this.lastAttack = data.get("lastAttack").getAsString();
         if (data.has("lastUse") && data.get("lastUse").isJsonPrimitive()) this.lastUse = data.get("lastUse").getAsString();
+        if (data.has("lastRespawn") && data.get("lastRespawn").isJsonPrimitive()) this.lastRespawn = data.get("lastRespawn").getAsString();
+        if (data.has("lastError") && data.get("lastError").isJsonPrimitive()) this.lastError = data.get("lastError").getAsString();
+        if (data.has("openContainerWindowId") && data.get("openContainerWindowId").isJsonPrimitive()) {
+            this.openContainerWindowId = data.get("openContainerWindowId").getAsInt();
+        }
+        if (data.has("openContainerTitle") && data.get("openContainerTitle").isJsonPrimitive()) {
+            this.openContainerTitle = data.get("openContainerTitle").getAsString();
+        }
     }
 
     public void updateFromInventory(BotInventoryData inv) {
@@ -77,6 +103,17 @@ public final class BotInstance {
         this.heldSlot = inv.heldSlot;
         this.attackMode = inv.attackMode;
         this.useMode = inv.useMode;
+        this.sneaking = inv.sneaking;
+    }
+
+    public void updateFromContainer(BotContainerData container) {
+        this.lastContainer = container;
+        this.heldSlot = container.heldSlot;
+        this.attackMode = container.attackMode;
+        this.useMode = container.useMode;
+        this.sneaking = container.sneaking;
+        this.openContainerWindowId = container.open ? container.windowId : 0;
+        this.openContainerTitle = container.open ? container.title : "";
     }
 
     public String formattedPosition() {

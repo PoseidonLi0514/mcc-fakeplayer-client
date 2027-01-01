@@ -1,5 +1,7 @@
 package com.mccfakeplayer.bot;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
 import com.mccfakeplayer.config.ModConfig;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -24,13 +26,14 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Manages spawned offline headless MCC 2.0 bot processes, batch {@code /tpahere},
- * status syncing, and clean shutdown.
+ * Manages the single shared lightweight {@code Mcc.BotServer} multi-bot daemon process
+ * and all active offline fake players hosted inside it.
  */
 public final class BotManager {
     private static final BotManager INSTANCE = new BotManager();
 
     private final Map<String, BotInstance> bots = new ConcurrentHashMap<>();
+    private final Object daemonLock = new Object();
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "mcc-fakeplayer-manager");
         t.setDaemon(true);
@@ -38,12 +41,29 @@ public final class BotManager {
     });
     private final Path botsRoot = FabricLoader.getInstance().getGameDir().resolve("mcc-bots");
 
+    private volatile Process daemonProcess;
+    private volatile BotControlClient daemonClient;
+
     private BotManager() {
         scheduler.scheduleAtFixedRate(this::pollAliveBots, 2, 2, TimeUnit.SECONDS);
     }
 
     public static BotManager get() {
         return INSTANCE;
+    }
+
+    public BotControlClient daemon() {
+        return daemonClient;
+    }
+
+    public boolean isDaemonRunning() {
+        Process p = daemonProcess;
+        return p != null && p.isAlive();
+    }
+
+    public boolean isDaemonConnected() {
+        BotControlClient c = daemonClient;
+        return isDaemonRunning() && c != null && c.isConnected();
     }
 
     public Collection<BotInstance> allBots() {
@@ -86,7 +106,133 @@ public final class BotManager {
     }
 
     /**
-     * Spawns an offline headless MCC bot connected to the current server.
+     * Ensures the shared single-process {@code Mcc.BotServer} daemon is started and connected.
+     *
+     * @return error message if starting failed, or null on success
+     */
+    private String ensureDaemonConnected() {
+        synchronized (daemonLock) {
+            if (isDaemonConnected()) {
+                return null;
+            }
+
+            stopDaemonLocked();
+
+            ModConfig cfg = ModConfig.get();
+            List<String> launchPrefix = cfg.resolveLaunchPrefix();
+            if (launchPrefix.isEmpty() || !cfg.isMccPathValid()) {
+                return "Mcc.BotServer 路径未配置或文件不存在，请先打开 /cbot config 配置。";
+            }
+
+            int port = findFreePort();
+            if (port <= 0) {
+                return "无法分配本地控制端口。";
+            }
+
+            String token = UUID.randomUUID().toString().replace("-", "");
+            try {
+                Files.createDirectories(botsRoot);
+            } catch (IOException ex) {
+                return "创建日志目录失败: " + ex.getMessage();
+            }
+
+            List<String> cmd = new ArrayList<>(launchPrefix);
+            cmd.add("--port");
+            cmd.add(String.valueOf(port));
+            cmd.add("--token");
+            cmd.add(token);
+            if (!cfg.extraArgs.isBlank()) {
+                for (String extra : cfg.extraArgs.trim().split("\\s+")) {
+                    if (!extra.isBlank()) {
+                        cmd.add(extra);
+                    }
+                }
+            }
+
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.directory(botsRoot.toFile());
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(botsRoot.resolve("bot-server.log").toFile());
+            Map<String, String> env = pb.environment();
+            env.put("MCC_BOT_CONTROL_PORT", String.valueOf(port));
+            env.put("MCC_BOT_CONTROL_TOKEN", token);
+
+            try {
+                Process proc = pb.start();
+                BotControlClient client = new BotControlClient(port, token, this::handleDaemonEvent);
+                this.daemonProcess = proc;
+                this.daemonClient = client;
+
+                long deadline = System.currentTimeMillis() + 10_000L;
+                while (proc.isAlive() && System.currentTimeMillis() < deadline) {
+                    if (client.connect(500)) {
+                        return null;
+                    }
+                    try {
+                        Thread.sleep(100);
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+
+                stopDaemonLocked();
+                return "Mcc.BotServer 启动超时或异常退出，请查看 .minecraft/mcc-bots/bot-server.log";
+            } catch (IOException ex) {
+                stopDaemonLocked();
+                return "启动 Mcc.BotServer 失败: " + ex.getMessage();
+            }
+        }
+    }
+
+    private void handleDaemonEvent(JsonObject evt) {
+        String eventName = evt.has("event") && evt.get("event").isJsonPrimitive()
+                ? evt.get("event").getAsString()
+                : "";
+        String botName = evt.has("bot") && evt.get("bot").isJsonPrimitive()
+                ? evt.get("bot").getAsString()
+                : "";
+        if (botName.isEmpty()) return;
+
+        BotInstance bot = bots.get(botName.toLowerCase());
+        if (bot == null) return;
+
+        switch (eventName) {
+            case "status" -> {
+                String state = evt.has("state") ? evt.get("state").getAsString() : "";
+                bot.status = state.toUpperCase();
+                if (evt.has("detail") && evt.get("detail").isJsonPrimitive()) {
+                    bot.lastError = evt.get("detail").getAsString();
+                }
+                if ("PLAYING".equalsIgnoreCase(state)) {
+                    bot.hasSpawned = true;
+                    if (bot.tpHerePending.compareAndSet(true, false)) {
+                        scheduler.schedule(() -> sendTpHere(bot.name), 500, TimeUnit.MILLISECONDS);
+                    }
+                    bot.refreshStatus().exceptionally(e -> null);
+                }
+            }
+            case "container_opened" -> {
+                if (evt.has("windowId") && evt.get("windowId").isJsonPrimitive()) {
+                    bot.openContainerWindowId = evt.get("windowId").getAsInt();
+                }
+            }
+            case "container_closed" -> {
+                bot.openContainerWindowId = 0;
+                bot.openContainerTitle = "";
+                bot.lastContainer = BotContainerData.closed();
+            }
+            case "bot_removed" -> {
+                bot.status = "STOPPED";
+                bots.remove(botName.toLowerCase());
+            }
+            default -> {
+            }
+        }
+    }
+
+    /**
+     * Spawns an offline headless bot inside the shared {@code Mcc.BotServer} daemon.
      *
      * @param rawName       bot username (prefix from config applied if set)
      * @param tpHereOnJoin  if true, automatically sends {@code /tpahere <bot>} when the bot joins
@@ -94,19 +240,18 @@ public final class BotManager {
      */
     public String spawn(String rawName, boolean tpHereOnJoin) {
         ModConfig cfg = ModConfig.get();
-        List<String> launchPrefix = cfg.resolveLaunchPrefix();
-        if (launchPrefix.isEmpty() || !cfg.isMccPathValid()) {
-            return "MCC path is not configured or file does not exist. Open /cbot config first.";
+        if (!cfg.isMccPathValid()) {
+            return "Mcc.BotServer 路径未配置或文件不存在，请先打开 /cbot config 配置。";
         }
 
         String serverAddress = resolveCurrentServerAddress();
         if (serverAddress == null) {
-            return "Not connected to a multiplayer server (or open LAN world).";
+            return "当前未连接到多人服务器（或局域网世界）。";
         }
 
         String botName = resolveFullName(rawName);
         if (!botName.matches("[A-Za-z0-9_]{1,16}")) {
-            return "Invalid offline bot name (use 1-16 chars: letters, digits, underscore).";
+            return "假人名不合法（仅支持 1-16 位字母、数字、下划线）。";
         }
 
         String key = botName.toLowerCase();
@@ -115,112 +260,55 @@ public final class BotManager {
             if (tpHereOnJoin) {
                 sendTpHere(botName);
             }
-            return "Bot '" + botName + "' is already running.";
-        }
-
-        int port = findFreePort();
-        if (port <= 0) {
-            return "Failed to allocate local control port.";
-        }
-
-        String token = UUID.randomUUID().toString().replace("-", "");
-        Path configDir = botsRoot.resolve(botName);
-        try {
-            Files.createDirectories(configDir);
-        } catch (IOException ex) {
-            return "Failed to create bot config directory: " + ex.getMessage();
+            return "假人 '" + botName + "' 已在运行中。";
         }
 
         Minecraft mc = Minecraft.getInstance();
         String ownerName = mc.player != null ? mc.player.getGameProfile().name() : "";
+        List<String> allowList = ownerName.isBlank() ? List.of() : List.of(ownerName);
 
-        List<String> cmd = new ArrayList<>(launchPrefix);
-        cmd.add(botName);
-        cmd.add("-");
-        cmd.add(serverAddress);
-        cmd.add("--configurations");
-        cmd.add(configDir.toAbsolutePath().toString());
-        cmd.add("--console.general.consolemode=classic");
-        cmd.add("--console.autotpaccept.enabled=" + cfg.autoAcceptTpa);
-        cmd.add("--console.autotpaccept.accepttpahere=" + cfg.autoAcceptTpa);
-        if (!ownerName.isBlank()) {
-            cmd.add("--console.autotpaccept.allowlist=" + ownerName);
-        }
-        cmd.add("--console.autotpaccept.delayms=0");
-        if (cfg.autoReconnect) {
-            cmd.add("--reconnect.enabled=true");
-        }
-        if (!cfg.extraArgs.isBlank()) {
-            for (String extra : cfg.extraArgs.trim().split("\\s+")) {
-                if (!extra.isBlank()) {
-                    cmd.add(extra);
-                }
-            }
-        }
+        BotInstance instance = new BotInstance(botName, serverAddress, tpHereOnJoin);
+        bots.put(key, instance);
 
-        ProcessBuilder pb = new ProcessBuilder(cmd);
-        pb.directory(configDir.toFile());
-        pb.redirectErrorStream(true);
-        pb.redirectOutput(configDir.resolve("mcc-process.log").toFile());
-        Map<String, String> env = pb.environment();
-        env.put("MCC_FILE_INPUT", "1");
-        env.put("MCC_INPUT_FILE", configDir.resolve("mcc_input.txt").toAbsolutePath().toString());
-        env.put("MCC_BOT_CONTROL_PORT", String.valueOf(port));
-        env.put("MCC_BOT_CONTROL_TOKEN", token);
+        notifyPlayer("§a[MCCBot] §f正在启动离线假人 §e" + botName
+                + (tpHereOnJoin ? " §7(进服后自动 /tpahere)" : " §7(路标模式/原地驻留)"));
 
-        try {
-            // Ensure input file exists so MCC file-input driver starts cleanly.
-            Path inputFile = configDir.resolve("mcc_input.txt");
-            if (!Files.exists(inputFile)) {
-                Files.createFile(inputFile);
+        CompletableFuture.runAsync(() -> {
+            String daemonErr = ensureDaemonConnected();
+            if (daemonErr != null) {
+                bots.remove(key, instance);
+                instance.status = "EXITED";
+                notifyPlayer("§c[MCCBot] §f" + daemonErr);
+                return;
             }
 
-            Process process = pb.start();
-            BotInstance[] ref = new BotInstance[1];
-            BotControlClient control = new BotControlClient(port, token, state -> {
-                BotInstance b = ref[0];
-                if (b == null) return;
-                b.status = state.toUpperCase();
-                if ("PLAYING".equalsIgnoreCase(state)) {
-                    b.hasSpawned = true;
-                    if (b.tpHerePending.compareAndSet(true, false)) {
-                        scheduler.schedule(() -> sendTpHere(b.name), 500, TimeUnit.MILLISECONDS);
-                    }
-                    b.control.status().thenAccept(b::updateFromStatus).exceptionally(e -> null);
+            BotControlClient client = daemonClient;
+            if (client == null || !client.isConnected()) {
+                bots.remove(key, instance);
+                instance.status = "EXITED";
+                notifyPlayer("§c[MCCBot] §f守护进程未连接。");
+                return;
+            }
+
+            client.spawnBot(
+                    botName,
+                    serverAddress,
+                    cfg.autoAcceptTpa,
+                    cfg.autoAcceptTpa,
+                    allowList,
+                    cfg.autoReconnect
+            ).whenComplete((json, err) -> {
+                if (err != null) {
+                    bots.remove(key, instance);
+                    instance.status = "EXITED";
+                    notifyPlayer("§c[MCCBot] §f启动假人 " + botName + " 失败: " + err.getMessage());
+                } else if (json != null) {
+                    instance.updateFromStatus(json);
                 }
             });
+        });
 
-            BotInstance instance = new BotInstance(botName, serverAddress, configDir, process, control, tpHereOnJoin);
-            ref[0] = instance;
-            bots.put(key, instance);
-
-            // Connect asynchronously as soon as MCC's loopback listener comes up.
-            CompletableFuture.runAsync(() -> connectWithRetry(instance));
-
-            notifyPlayer("§a[MCCBot] §f正在启动离线假人 §e" + botName
-                    + (tpHereOnJoin ? " §7(进服后自动 /tpahere)" : " §7(保持在出生点/路标模式)"));
-            return null;
-        } catch (IOException ex) {
-            return "Failed to launch MCC process: " + ex.getMessage();
-        }
-    }
-
-    private void connectWithRetry(BotInstance bot) {
-        long deadline = System.currentTimeMillis() + 30_000L;
-        while (bot.isAlive() && System.currentTimeMillis() < deadline) {
-            if (bot.control.connect(1000)) {
-                bot.control.status().thenAccept(bot::updateFromStatus).exceptionally(e -> null);
-                return;
-            }
-            try {
-                Thread.sleep(300);
-            } catch (InterruptedException ignored) {
-                return;
-            }
-        }
-        if (!bot.isAlive()) {
-            bot.status = "EXITED";
-        }
+        return null;
     }
 
     public void sendTpHere(String botName) {
@@ -260,62 +348,97 @@ public final class BotManager {
             notifyPlayer("§c[MCCBot] §f未找到假人: " + rawName);
             return;
         }
-        stopBot(bot);
         bots.remove(bot.name.toLowerCase());
-        notifyPlayer("§e[MCCBot] §f已关闭假人 §e" + bot.name);
+        bot.status = "STOPPED";
+        BotControlClient client = daemonClient;
+        if (client != null && client.isConnected()) {
+            client.killBot(bot.name).exceptionally(e -> null);
+        }
+        notifyPlayer("§e[MCCBot] §f已下线假人 §e" + bot.name);
     }
 
     public void killAll() {
-        List<BotInstance> all = new ArrayList<>(bots.values());
-        bots.clear();
-        for (BotInstance bot : all) {
-            stopBot(bot);
+        int count = bots.size();
+        for (BotInstance bot : bots.values()) {
+            bot.status = "STOPPED";
         }
-        notifyPlayer("§e[MCCBot] §f已关闭全部假人 (" + all.size() + ")。");
+        bots.clear();
+        BotControlClient client = daemonClient;
+        if (client != null && client.isConnected()) {
+            client.killAll().exceptionally(e -> null);
+        }
+        notifyPlayer("§e[MCCBot] §f已下线全部假人 (" + count + ")。");
     }
 
     public void shutdownAll() {
-        List<BotInstance> all = new ArrayList<>(bots.values());
+        for (BotInstance bot : bots.values()) {
+            bot.status = "STOPPED";
+        }
         bots.clear();
-        for (BotInstance bot : all) {
-            stopBot(bot);
+        synchronized (daemonLock) {
+            stopDaemonLocked();
         }
         scheduler.shutdownNow();
     }
 
-    private void stopBot(BotInstance bot) {
-        bot.status = "STOPPING";
-        if (bot.control.isConnected()) {
-            try {
-                bot.control.quit().get(800, TimeUnit.MILLISECONDS);
-            } catch (Exception ignored) {
+    private void stopDaemonLocked() {
+        BotControlClient client = daemonClient;
+        daemonClient = null;
+        if (client != null) {
+            if (client.isConnected()) {
+                try {
+                    client.shutdown().get(800, TimeUnit.MILLISECONDS);
+                } catch (Exception ignored) {
+                }
             }
+            client.close();
         }
-        bot.control.close();
-        if (bot.process != null && bot.process.isAlive()) {
-            bot.process.destroy();
+
+        Process proc = daemonProcess;
+        daemonProcess = null;
+        if (proc != null && proc.isAlive()) {
+            proc.destroy();
             try {
-                if (!bot.process.waitFor(1500, TimeUnit.MILLISECONDS)) {
-                    bot.process.destroyForcibly();
+                if (!proc.waitFor(1500, TimeUnit.MILLISECONDS)) {
+                    proc.destroyForcibly();
                 }
             } catch (InterruptedException ignored) {
-                bot.process.destroyForcibly();
+                proc.destroyForcibly();
+                Thread.currentThread().interrupt();
             }
         }
-        bot.status = "STOPPED";
     }
 
     private void pollAliveBots() {
-        for (BotInstance bot : bots.values()) {
-            if (!bot.isAlive()) {
-                bot.status = "EXITED";
-                bot.control.close();
-                continue;
-            }
-            if (bot.control.isConnected()) {
-                bot.control.status().thenAccept(bot::updateFromStatus).exceptionally(e -> null);
-            }
+        if (bots.isEmpty()) {
+            return;
         }
+        if (!isDaemonConnected()) {
+            if (!isDaemonRunning()) {
+                for (BotInstance bot : bots.values()) {
+                    bot.status = "EXITED";
+                }
+            }
+            return;
+        }
+
+        BotControlClient client = daemonClient;
+        if (client == null) return;
+
+        client.listBots().thenAccept(data -> {
+            if (!data.has("bots") || !data.get("bots").isJsonArray()) return;
+            for (JsonElement elem : data.getAsJsonArray("bots")) {
+                if (!elem.isJsonObject()) continue;
+                JsonObject obj = elem.getAsJsonObject();
+                String name = obj.has("bot") && obj.get("bot").isJsonPrimitive()
+                        ? obj.get("bot").getAsString()
+                        : "";
+                BotInstance bot = bots.get(name.toLowerCase());
+                if (bot != null) {
+                    bot.updateFromStatus(obj);
+                }
+            }
+        }).exceptionally(e -> null);
     }
 
     private static int findFreePort() {

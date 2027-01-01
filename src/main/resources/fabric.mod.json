@@ -3,7 +3,7 @@
   "id": "mccfakeplayer",
   "version": "${version}",
   "name": "MCC FakePlayer Client",
-  "description": "Client-side fake player alternative powered by headless MCC 2.0 (offline spawn, batch /tpahere, look/attack/use, GCA-style inventory editor).",
+  "description": "Client-side fake player alternative powered by slim multi-bot Mcc.BotServer (Carpet-aligned use/attack, waypoint bots, look-at crosshair/entity, GCA-aligned inventory & /enderchest GUI).",
   "authors": ["mccfakeplayer"],
   "license": "MIT",
   "environment": "client",

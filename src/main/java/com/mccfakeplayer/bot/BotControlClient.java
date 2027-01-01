@@ -1,5 +1,6 @@
 package com.mccfakeplayer.bot;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 
@@ -12,6 +13,7 @@ import java.io.OutputStreamWriter;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,12 +23,13 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 /**
- * Thread-safe loopback JSON-lines TCP client communicating with MCC 2.0's {@code BotControlServer}.
+ * Thread-safe loopback JSON-lines TCP client communicating with the slim multi-bot
+ * {@code Mcc.BotServer} daemon.
  */
 public final class BotControlClient implements Closeable {
     private final int port;
     private final String token;
-    private final Consumer<String> statusListener;
+    private final Consumer<JsonObject> eventListener;
     private final AtomicInteger nextId = new AtomicInteger(1);
     private final Map<Integer, CompletableFuture<JsonObject>> pending = new ConcurrentHashMap<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -36,19 +39,16 @@ public final class BotControlClient implements Closeable {
     private BufferedWriter writer;
     private Thread readerThread;
 
-    public BotControlClient(int port, String token, Consumer<String> statusListener) {
+    public BotControlClient(int port, String token, Consumer<JsonObject> eventListener) {
         this.port = port;
         this.token = token == null ? "" : token;
-        this.statusListener = statusListener;
+        this.eventListener = eventListener;
     }
 
     public boolean isConnected() {
         return !closed.get() && socket != null && socket.isConnected() && !socket.isClosed();
     }
 
-    /**
-     * Attempts to connect and authenticate with the MCC control server.
-     */
     public boolean connect(int timeoutMs) {
         if (closed.get()) {
             return false;
@@ -61,7 +61,7 @@ public final class BotControlClient implements Closeable {
             this.writer = new BufferedWriter(new OutputStreamWriter(s.getOutputStream(), StandardCharsets.UTF_8));
             BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
 
-            this.readerThread = new Thread(() -> readLoop(reader), "mcc-control-" + port);
+            this.readerThread = new Thread(() -> readLoop(reader), "mcc-daemon-control-" + port);
             this.readerThread.setDaemon(true);
             this.readerThread.start();
 
@@ -80,7 +80,7 @@ public final class BotControlClient implements Closeable {
 
     public CompletableFuture<JsonObject> request(JsonObject req) {
         if (!isConnected()) {
-            return CompletableFuture.failedFuture(new IOException("Not connected to MCC control server."));
+            return CompletableFuture.failedFuture(new IOException("Not connected to Mcc.BotServer daemon."));
         }
         int id = nextId.getAndIncrement();
         req.addProperty("id", id);
@@ -105,64 +105,84 @@ public final class BotControlClient implements Closeable {
         return future;
     }
 
-    public CompletableFuture<JsonObject> status() {
-        return request(op("status"));
+    // ---- Daemon-level operations ----
+
+    public CompletableFuture<JsonObject> ping() {
+        return request(op("ping"));
     }
 
-    public CompletableFuture<JsonObject> inventory() {
-        return request(op("inventory"));
+    public CompletableFuture<JsonObject> listBots() {
+        return request(op("list_bots"));
     }
 
-    public CompletableFuture<JsonObject> invClick(int slot, boolean rightClick) {
-        JsonObject req = op("inv_click");
-        req.addProperty("slot", slot);
-        req.addProperty("button", rightClick ? "right" : "left");
+    public CompletableFuture<JsonObject> spawnBot(
+            String botName,
+            String serverAddress,
+            boolean autoAcceptTpa,
+            boolean acceptTpahere,
+            List<String> tpaAllowList,
+            boolean autoReconnect) {
+        JsonObject req = op("spawn_bot");
+        req.addProperty("bot", botName);
+        req.addProperty("server", serverAddress);
+        req.addProperty("autoAcceptTpa", autoAcceptTpa);
+        req.addProperty("acceptTpahere", acceptTpahere);
+        req.addProperty("tpaDelayMs", 0);
+        req.addProperty("autoReconnect", autoReconnect);
+        req.addProperty("autoRespawn", true);
+        if (tpaAllowList != null && !tpaAllowList.isEmpty()) {
+            JsonArray arr = new JsonArray();
+            for (String s : tpaAllowList) {
+                if (s != null && !s.isBlank()) {
+                    arr.add(s.trim());
+                }
+            }
+            req.add("tpaAllowList", arr);
+        }
         return request(req);
     }
 
-    public CompletableFuture<JsonObject> invQuickMove(int slot) {
-        JsonObject req = op("inv_quick_move");
-        req.addProperty("slot", slot);
-        return request(req);
+    public CompletableFuture<JsonObject> killBot(String botName) {
+        return request(botOp("kill_bot", botName));
     }
 
-    public CompletableFuture<JsonObject> invSwapHotbar(int slot, int hotbar) {
-        JsonObject req = op("inv_swap_hotbar");
-        req.addProperty("slot", slot);
-        req.addProperty("hotbar", hotbar);
-        return request(req);
+    public CompletableFuture<JsonObject> killAll() {
+        return request(op("kill_all"));
     }
 
-    public CompletableFuture<JsonObject> invDrop(int slot, boolean whole) {
-        JsonObject req = op("inv_drop");
-        req.addProperty("slot", slot);
-        req.addProperty("whole", whole);
-        return request(req);
+    public CompletableFuture<JsonObject> shutdown() {
+        return request(op("shutdown"));
     }
 
-    public CompletableFuture<JsonObject> invSelectSlot(int hotbarSlot) {
-        JsonObject req = op("inv_select_slot");
-        req.addProperty("slot", hotbarSlot);
-        return request(req);
+    // ---- Per-bot status, look & Carpet actions ----
+
+    public CompletableFuture<JsonObject> status(String botName) {
+        return request(botOp("status", botName));
     }
 
-    public CompletableFuture<JsonObject> look(float yaw, float pitch) {
-        JsonObject req = op("look");
+    public CompletableFuture<JsonObject> look(String botName, float yaw, float pitch) {
+        JsonObject req = botOp("look", botName);
         req.addProperty("yaw", yaw);
         req.addProperty("pitch", pitch);
         return request(req);
     }
 
-    public CompletableFuture<JsonObject> lookAt(double x, double y, double z) {
-        JsonObject req = op("look_at");
+    public CompletableFuture<JsonObject> lookDir(String botName, String direction) {
+        JsonObject req = botOp("look_dir", botName);
+        req.addProperty("direction", direction);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> lookAt(String botName, double x, double y, double z) {
+        JsonObject req = botOp("look_at", botName);
         req.addProperty("x", x);
         req.addProperty("y", y);
         req.addProperty("z", z);
         return request(req);
     }
 
-    public CompletableFuture<JsonObject> lookEntity(String typeFilter, double radius) {
-        JsonObject req = op("look_entity");
+    public CompletableFuture<JsonObject> lookEntity(String botName, String typeFilter, double radius) {
+        JsonObject req = botOp("look_entity", botName);
         if (typeFilter != null && !typeFilter.isBlank()) {
             req.addProperty("type", typeFilter.trim());
         }
@@ -170,37 +190,148 @@ public final class BotControlClient implements Closeable {
         return request(req);
     }
 
-    public CompletableFuture<JsonObject> attack(String mode, int intervalTicks) {
-        JsonObject req = op("attack");
+    public CompletableFuture<JsonObject> attack(String botName, String mode, int intervalTicks) {
+        JsonObject req = botOp("attack", botName);
         req.addProperty("mode", mode);
         req.addProperty("intervalTicks", intervalTicks);
         return request(req);
     }
 
-    public CompletableFuture<JsonObject> use(String mode, int intervalTicks) {
-        JsonObject req = op("use");
+    public CompletableFuture<JsonObject> use(String botName, String mode, int intervalTicks) {
+        JsonObject req = botOp("use", botName);
         req.addProperty("mode", mode);
         req.addProperty("intervalTicks", intervalTicks);
         return request(req);
     }
 
-    public CompletableFuture<JsonObject> stopAll() {
-        return request(op("stop_all"));
+    public CompletableFuture<JsonObject> sneak(String botName, Boolean enabled) {
+        JsonObject req = botOp("sneak", botName);
+        if (enabled != null) {
+            req.addProperty("enabled", enabled);
+        }
+        return request(req);
     }
 
-    public CompletableFuture<JsonObject> sendCommand(String command) {
-        JsonObject req = op("cmd");
+    public CompletableFuture<JsonObject> stopAll(String botName) {
+        return request(botOp("stop_all", botName));
+    }
+
+    public CompletableFuture<JsonObject> sendCommand(String botName, String command) {
+        JsonObject req = botOp("cmd", botName);
         req.addProperty("command", command);
         return request(req);
     }
 
-    public CompletableFuture<JsonObject> quit() {
-        return request(op("quit"));
+    // ---- GCA Player Inventory (Window 0) ----
+
+    public CompletableFuture<JsonObject> inventory(String botName) {
+        return request(botOp("inventory", botName));
+    }
+
+    public CompletableFuture<JsonObject> invClick(String botName, int slot, boolean rightClick) {
+        JsonObject req = botOp("inv_click", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("button", rightClick ? "right" : "left");
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> invPickupAll(String botName, int slot, boolean rightClick) {
+        JsonObject req = botOp("inv_pickup_all", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("button", rightClick ? "right" : "left");
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> invQuickMove(String botName, int slot) {
+        JsonObject req = botOp("inv_quick_move", botName);
+        req.addProperty("slot", slot);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> invSwapHotbar(String botName, int slot, int hotbar) {
+        JsonObject req = botOp("inv_swap_hotbar", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("hotbar", hotbar);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> invDrop(String botName, int slot, boolean whole) {
+        JsonObject req = botOp("inv_drop", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("whole", whole);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> invSelectSlot(String botName, int hotbarSlot) {
+        JsonObject req = botOp("inv_select_slot", botName);
+        req.addProperty("slot", hotbarSlot);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> invSwapHands(String botName) {
+        return request(botOp("inv_swap_hands", botName));
+    }
+
+    // ---- GCA Ender Chest / Open Container ----
+
+    public CompletableFuture<JsonObject> containerOpen(String botName, String command, boolean forceReopen) {
+        JsonObject req = botOp("container_open", botName);
+        req.addProperty("command", command);
+        req.addProperty("forceReopen", forceReopen);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> containerSnapshot(String botName) {
+        return request(botOp("container_snapshot", botName));
+    }
+
+    public CompletableFuture<JsonObject> containerClick(String botName, int slot, boolean rightClick) {
+        JsonObject req = botOp("container_click", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("button", rightClick ? "right" : "left");
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> containerPickupAll(String botName, int slot, boolean rightClick) {
+        JsonObject req = botOp("container_pickup_all", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("button", rightClick ? "right" : "left");
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> containerQuickMove(String botName, int slot) {
+        JsonObject req = botOp("container_quick_move", botName);
+        req.addProperty("slot", slot);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> containerSwapHotbar(String botName, int slot, int hotbar) {
+        JsonObject req = botOp("container_swap_hotbar", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("hotbar", hotbar);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> containerDrop(String botName, int slot, boolean whole) {
+        JsonObject req = botOp("container_drop", botName);
+        req.addProperty("slot", slot);
+        req.addProperty("whole", whole);
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> containerClose(String botName) {
+        return request(botOp("container_close", botName));
     }
 
     private static JsonObject op(String name) {
         JsonObject obj = new JsonObject();
         obj.addProperty("op", name);
+        return obj;
+    }
+
+    private static JsonObject botOp(String name, String botName) {
+        JsonObject obj = op(name);
+        obj.addProperty("bot", botName);
         return obj;
     }
 
@@ -212,9 +343,8 @@ public final class BotControlClient implements Closeable {
                 JsonObject obj = JsonParser.parseString(line).getAsJsonObject();
 
                 if (obj.has("event") && obj.get("event").isJsonPrimitive()) {
-                    String evt = obj.get("event").getAsString();
-                    if ("status".equals(evt) && obj.has("state")) {
-                        statusListener.accept(obj.get("state").getAsString());
+                    if (eventListener != null) {
+                        eventListener.accept(obj);
                     }
                     continue;
                 }
@@ -242,7 +372,7 @@ public final class BotControlClient implements Closeable {
     }
 
     private void failAllPending() {
-        IOException ex = new IOException("MCC control connection closed.");
+        IOException ex = new IOException("Mcc.BotServer control connection closed.");
         pending.values().forEach(f -> f.completeExceptionally(ex));
         pending.clear();
     }
