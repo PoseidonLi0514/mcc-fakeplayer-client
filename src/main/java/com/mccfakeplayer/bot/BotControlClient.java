@@ -242,6 +242,20 @@ public final class BotControlClient implements Closeable {
         return request(req);
     }
 
+    public CompletableFuture<JsonObject> invDrag(String botName, boolean rightClick, List<Integer> slots, int maxStackSize) {
+        JsonObject req = botOp("inv_drag", botName);
+        req.addProperty("button", rightClick ? "right" : "left");
+        if (maxStackSize > 0) {
+            req.addProperty("maxStackSize", maxStackSize);
+        }
+        JsonArray arr = new JsonArray();
+        for (int s : slots) {
+            arr.add(s);
+        }
+        req.add("slots", arr);
+        return request(req);
+    }
+
     public CompletableFuture<JsonObject> invQuickMove(String botName, int slot) {
         JsonObject req = botOp("inv_quick_move", botName);
         req.addProperty("slot", slot);
@@ -296,6 +310,20 @@ public final class BotControlClient implements Closeable {
         JsonObject req = botOp("container_pickup_all", botName);
         req.addProperty("slot", slot);
         req.addProperty("button", rightClick ? "right" : "left");
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> containerDrag(String botName, boolean rightClick, List<Integer> slots, int maxStackSize) {
+        JsonObject req = botOp("container_drag", botName);
+        req.addProperty("button", rightClick ? "right" : "left");
+        if (maxStackSize > 0) {
+            req.addProperty("maxStackSize", maxStackSize);
+        }
+        JsonArray arr = new JsonArray();
+        for (int s : slots) {
+            arr.add(s);
+        }
+        req.add("slots", arr);
         return request(req);
     }
 

@@ -4,71 +4,130 @@ import com.google.gson.JsonObject;
 import com.mccfakeplayer.bot.BotControlClient;
 import com.mccfakeplayer.bot.BotInstance;
 import com.mccfakeplayer.bot.BotInventoryData;
-import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
- * GCA-aligned 9x6 (54-slot) fake player inventory viewer & editor matching
- * {@code dev.dubhe.gugle.carpet.tools.player.PlayerInventoryContainer}:
+ * GCA-aligned 9x6 (54-slot) fake player inventory screen extending vanilla {@link net.minecraft.client.gui.screens.inventory.AbstractContainerScreen}.
+ * <p>
+ * Layout matches {@code dev.dubhe.gugle.carpet.tools.player.PlayerInventoryContainer}:
  * <ul>
  *   <li>Row 0 (0-8): [Stop All] [Helmet] [Chest] [Legs] [Boots] [Atk 12gt] [Atk Cont] [Offhand] [Use Cont]</li>
- *   <li>Row 1 (9-17): Hotbar selector buttons 1-9 (active slot highlighted)</li>
- *   <li>Rows 2-4 (18-44): Main inventory (player slots 9-35)</li>
- *   <li>Row 5 (45-53): Hotbar (player slots 36-44)</li>
+ *   <li>Row 1 (9-17): Hotbar selector buttons 1-9</li>
+ *   <li>Rows 2-4 (18-44): Bot main inventory (player slots 9-35)</li>
+ *   <li>Row 5 (45-53): Bot hotbar (player slots 36-44)</li>
  * </ul>
  */
-public final class BotInventoryScreen extends Screen {
-    private static final int COLS = 9;
-    private static final int ROWS = 6;
-    private static final int SLOT_SIZE = 18;
-    private static final int PANEL_WIDTH = COLS * SLOT_SIZE + 14;
-    private static final int PANEL_HEIGHT = ROWS * SLOT_SIZE + 36;
+public final class BotInventoryScreen extends AbstractBotContainerScreen {
+    private static final int IMAGE_WIDTH = 176;
+    private static final int TOP_FRAME_HEIGHT = 125; // 17px title header + 6 * 18px rows
+    private static final int BOTTOM_BORDER_HEIGHT = 7;
+    private static final int IMAGE_HEIGHT = TOP_FRAME_HEIGHT + BOTTOM_BORDER_HEIGHT; // 132
 
-    private final Screen parent;
-    private final BotInstance bot;
-    private volatile BotInventoryData data;
-    private int leftPos;
-    private int topPos;
-    private volatile long lastRefreshMs = 0L;
-    private volatile boolean requestInFlight = false;
-    private volatile String footerNote = "左键/右键 | 双击归集 | Shift快移 | Q丢弃 | 1-9/F交换 | 框外点击丢光标";
+    private final SimpleContainer buttonContainer;
+    private final SimpleContainer equipContainer;
+    private final SimpleContainer mainContainer;
+    private final SimpleContainer hotbarContainer;
+    private BotInventoryData data;
 
     public BotInventoryScreen(Screen parent, BotInstance bot) {
-        super(Component.translatable("screen.mccfakeplayer.inventory.title", bot.name));
-        this.parent = parent;
-        this.bot = bot;
+        this(new BuildState(), parent, bot);
+    }
+
+    private BotInventoryScreen(BuildState state, Screen parent, BotInstance bot) {
+        super(
+                state.menu,
+                Objects.requireNonNull(Minecraft.getInstance().player, "Local player required").getInventory(),
+                Component.translatable("screen.mccfakeplayer.inventory.title", bot.name),
+                IMAGE_WIDTH,
+                IMAGE_HEIGHT,
+                parent,
+                bot);
+        this.buttonContainer = state.buttonContainer;
+        this.equipContainer = state.equipContainer;
+        this.mainContainer = state.mainContainer;
+        this.hotbarContainer = state.hotbarContainer;
         this.data = bot.lastInventory;
+        syncMenuFromData(this.data);
+    }
+
+    private static final class BuildState {
+        final BotGuiMenu menu = new BotGuiMenu();
+        final SimpleContainer buttonContainer = new SimpleContainer(13);
+        final SimpleContainer equipContainer = new SimpleContainer(5);
+        final SimpleContainer mainContainer = new SimpleContainer(27);
+        final SimpleContainer hotbarContainer = new SimpleContainer(9);
+
+        BuildState() {
+            int btnIdx = 0;
+            int equipIdx = 0;
+            for (int row = 0; row < 6; row++) {
+                for (int col = 0; col < 9; col++) {
+                    int gridIdx = row * 9 + col;
+                    int x = 8 + col * 18;
+                    int y = 18 + row * 18;
+
+                    if (gridIdx == 0 || gridIdx == 5 || gridIdx == 6 || gridIdx == 8 || (gridIdx >= 9 && gridIdx <= 17)) {
+                        menu.addBotSlot(new BotGuiSlot(buttonContainer, btnIdx++, x, y, true, null, -1, null));
+                    } else if (gridIdx >= 1 && gridIdx <= 4) {
+                        int playerSlot = 4 + gridIdx; // 5..8
+                        EquipmentSlot eqSlot = switch (gridIdx) {
+                            case 1 -> EquipmentSlot.HEAD;
+                            case 2 -> EquipmentSlot.CHEST;
+                            case 3 -> EquipmentSlot.LEGS;
+                            default -> EquipmentSlot.FEET;
+                        };
+                        Identifier icon = switch (gridIdx) {
+                            case 1 -> InventoryMenu.EMPTY_ARMOR_SLOT_HELMET;
+                            case 2 -> InventoryMenu.EMPTY_ARMOR_SLOT_CHESTPLATE;
+                            case 3 -> InventoryMenu.EMPTY_ARMOR_SLOT_LEGGINGS;
+                            default -> InventoryMenu.EMPTY_ARMOR_SLOT_BOOTS;
+                        };
+                        menu.addBotSlot(new BotGuiSlot(equipContainer, equipIdx++, x, y, false, eqSlot, playerSlot, icon));
+                    } else if (gridIdx == 7) {
+                        menu.addBotSlot(new BotGuiSlot(
+                                equipContainer, equipIdx++, x, y, false, null, 45, InventoryMenu.EMPTY_ARMOR_SLOT_SHIELD));
+                    } else if (gridIdx >= 18 && gridIdx <= 44) {
+                        int mainIdx = gridIdx - 18;
+                        menu.addBotSlot(new BotGuiSlot(mainContainer, mainIdx, x, y, false, null, 9 + mainIdx, null));
+                    } else {
+                        int hbIdx = gridIdx - 45;
+                        menu.addBotSlot(new BotGuiSlot(hotbarContainer, hbIdx, x, y, false, null, 36 + hbIdx, null));
+                    }
+                }
+            }
+        }
     }
 
     @Override
     protected void init() {
-        this.leftPos = (this.width - PANEL_WIDTH) / 2;
-        this.topPos = (this.height - PANEL_HEIGHT) / 2;
+        super.init();
 
         // Quick switch to GCA Ender Chest GUI
         this.addRenderableWidget(Button.builder(Component.literal("末影箱"), btn ->
                 Minecraft.getInstance().gui.setScreen(new BotEnderChestScreen(this.parent, this.bot)))
-                .bounds(this.leftPos + PANEL_WIDTH - 48, this.topPos - 22, 48, 18).build());
+                .bounds(this.leftPos + this.imageWidth - 48, this.topPos - 20, 48, 18).build());
 
         refreshNow();
     }
 
     @Override
-    public void tick() {
-        super.tick();
+    protected void containerTick() {
+        super.containerTick();
         long now = System.currentTimeMillis();
-        if (!this.requestInFlight && now - this.lastRefreshMs >= 500L) {
+        if (!this.pollInFlight && !hasInFlightMutations() && !this.isQuickCrafting && now - this.lastRefreshMs >= 500L) {
             refreshNow();
         }
     }
@@ -76,312 +135,182 @@ public final class BotInventoryScreen extends Screen {
     private void refreshNow() {
         BotControlClient client = this.bot.daemon();
         if (client == null || !client.isConnected()) {
-            this.footerNote = "§c未连接到 Mcc.BotServer 守护进程";
+            this.statusNote = "§c未连接到 Mcc.BotServer 守护进程";
             return;
         }
-        this.requestInFlight = true;
+        this.pollInFlight = true;
         this.lastRefreshMs = System.currentTimeMillis();
-        client.inventory(this.bot.name).whenComplete((json, err) -> {
-            this.requestInFlight = false;
-            if (err == null && json != null) {
-                BotInventoryData inv = BotInventoryData.fromJson(json);
-                this.bot.updateFromInventory(inv);
-                this.data = inv;
+        long pollStartSeq = currentMutationSeq();
+        client.inventory(this.bot.name).whenComplete((json, err) -> Minecraft.getInstance().execute(() -> {
+            this.pollInFlight = false;
+            if (err == null && json != null && canApplyPollResult(pollStartSeq)) {
+                this.statusNote = "";
+                applyInventorySnapshot(BotInventoryData.fromJson(json));
+            }
+        }));
+    }
+
+    private void handleMutationResponse(long seq, JsonObject json, Throwable err) {
+        endMutation(seq, () -> {
+            if (err != null) {
+                this.statusNote = "§c操作失败: " + err.getMessage();
+                refreshNow();
+                return;
+            }
+            this.statusNote = "";
+            if (json != null) {
+                applyInventorySnapshot(BotInventoryData.fromJson(json));
             }
         });
     }
 
-    private void applyInventoryResponse(JsonObject json, Throwable err) {
-        this.requestInFlight = false;
-        this.lastRefreshMs = System.currentTimeMillis();
-        if (err != null) {
-            this.footerNote = "§c操作失败: " + err.getMessage();
+    private void applyInventorySnapshot(BotInventoryData inv) {
+        this.bot.updateFromInventory(inv);
+        this.data = inv;
+        syncMenuFromData(inv);
+    }
+
+    private void syncMenuFromData(BotInventoryData inv) {
+        boolean atk12 = "interval:12".equals(inv.attackMode);
+        boolean atkCont = "continuous".equals(inv.attackMode);
+        boolean useCont = "continuous".equals(inv.useMode);
+
+        // Button container order matches BuildState slot insertion: [0]=stopAll, [1]=atk12, [2]=atkCont, [3]=useCont, [4..12]=hotbar 1..9
+        this.buttonContainer.setItem(0, gcaResetButtonItem("停止所有动作"));
+        this.buttonContainer.setItem(1, gcaToggleItem(atk12, "间隔 12 gt攻击：" + (atk12 ? "开启" : "关闭")));
+        this.buttonContainer.setItem(2, gcaToggleItem(atkCont, "一直左键：" + (atkCont ? "开启" : "关闭")));
+        this.buttonContainer.setItem(3, gcaToggleItem(useCont, "一直右键：" + (useCont ? "开启" : "关闭")));
+        for (int i = 0; i < 9; i++) {
+            this.buttonContainer.setItem(4 + i, gcaHotbarButtonItem(i + 1, i == inv.heldSlot));
+        }
+
+        // Armor (5..8) + Offhand (45)
+        this.equipContainer.setItem(0, copyOrEmpty(inv.getSlot(5)));
+        this.equipContainer.setItem(1, copyOrEmpty(inv.getSlot(6)));
+        this.equipContainer.setItem(2, copyOrEmpty(inv.getSlot(7)));
+        this.equipContainer.setItem(3, copyOrEmpty(inv.getSlot(8)));
+        this.equipContainer.setItem(4, copyOrEmpty(inv.getSlot(45)));
+
+        // Main inventory (9..35)
+        for (int i = 0; i < 27; i++) {
+            this.mainContainer.setItem(i, copyOrEmpty(inv.getSlot(9 + i)));
+        }
+
+        // Hotbar (36..44)
+        for (int i = 0; i < 9; i++) {
+            this.hotbarContainer.setItem(i, copyOrEmpty(inv.getSlot(36 + i)));
+        }
+
+        this.menu.setCarried(copyOrEmpty(inv.cursor));
+    }
+
+    private static ItemStack copyOrEmpty(ItemStack stack) {
+        return stack == null || stack.isEmpty() ? ItemStack.EMPTY : stack.copy();
+    }
+
+    @Override
+    protected boolean isRemoteReady() {
+        BotControlClient client = this.bot.daemon();
+        return client != null && client.isConnected();
+    }
+
+    @Override
+    protected void onGcaButtonClicked(int menuSlotIndex) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) {
             return;
         }
-        if (json != null) {
-            BotInventoryData inv = BotInventoryData.fromJson(json);
-            this.bot.updateFromInventory(inv);
-            this.data = inv;
-        }
-    }
 
-    private static int gridToPlayerSlot(int gridIndex) {
-        return switch (gridIndex) {
-            case 1 -> 5;  // Helmet
-            case 2 -> 6;  // Chestplate
-            case 3 -> 7;  // Leggings
-            case 4 -> 8;  // Boots
-            case 7 -> 45; // Offhand
-            default -> {
-                if (gridIndex >= 18 && gridIndex <= 44) {
-                    yield gridIndex - 9; // Main inventory 9..35
-                }
-                if (gridIndex >= 45 && gridIndex <= 53) {
-                    yield gridIndex - 9; // Hotbar 36..44
-                }
-                yield -1;
-            }
-        };
-    }
-
-    private int getGridSlotAt(double mouseX, double mouseY) {
-        int gx = this.leftPos + 7;
-        int gy = this.topPos + 20;
-        if (mouseX < gx || mouseY < gy) {
-            return -1;
-        }
-        int col = (int) ((mouseX - gx) / SLOT_SIZE);
-        int row = (int) ((mouseY - gy) / SLOT_SIZE);
-        if (col < 0 || col >= COLS || row < 0 || row >= ROWS) {
-            return -1;
-        }
-        return row * COLS + col;
-    }
-
-    private boolean isInsidePanel(double mouseX, double mouseY) {
-        return mouseX >= this.leftPos && mouseX <= this.leftPos + PANEL_WIDTH
-                && mouseY >= this.topPos && mouseY <= this.topPos + PANEL_HEIGHT;
-    }
-
-    @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) {
-            return true;
-        }
-
-        boolean rightClick = event.button() == 1;
-        int gridIndex = getGridSlotAt(event.x(), event.y());
-        if (gridIndex >= 0) {
-            if (handleGridClick(gridIndex, rightClick, event.hasShiftDown(), doubleClick)) {
-                return true;
-            }
-        } else if (!isInsidePanel(event.x(), event.y()) && !this.data.cursor.isEmpty()) {
-            // Vanilla outside-window click (-999) throws cursor stack (left = whole, right = single)
-            BotControlClient client = this.bot.daemon();
-            if (client != null && client.isConnected()) {
-                this.requestInFlight = true;
-                client.invClick(this.bot.name, -999, rightClick).whenComplete(this::applyInventoryResponse);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean handleGridClick(int gridIndex, boolean rightClick, boolean shiftDown, boolean doubleClick) {
-        BotControlClient client = this.bot.daemon();
-        if (client == null || !client.isConnected()) {
-            return false;
-        }
-
-        // Row 0 GCA action buttons (matching PlayerInventoryContainer.java)
-        if (gridIndex == 0) {
+        if (menuSlotIndex == 0) {
             client.stopAll(this.bot.name).whenComplete((j, e) -> refreshNow());
-            return true;
+            return;
         }
-        if (gridIndex == 5) {
+        if (menuSlotIndex == 5) {
             boolean active = "interval:12".equals(this.data.attackMode);
             client.attack(this.bot.name, active ? "stop" : "interval", 12).whenComplete((j, e) -> refreshNow());
-            return true;
+            return;
         }
-        if (gridIndex == 6) {
+        if (menuSlotIndex == 6) {
             boolean active = "continuous".equals(this.data.attackMode);
             client.attack(this.bot.name, active ? "stop" : "continuous", 1).whenComplete((j, e) -> refreshNow());
-            return true;
+            return;
         }
-        if (gridIndex == 8) {
+        if (menuSlotIndex == 8) {
             boolean active = "continuous".equals(this.data.useMode);
             client.use(this.bot.name, active ? "stop" : "continuous", 1).whenComplete((j, e) -> refreshNow());
-            return true;
+            return;
         }
-
-        // Row 1 Hotbar selector buttons (9..17 -> hotbar 0..8)
-        if (gridIndex >= 9 && gridIndex <= 17) {
-            int hotbar = gridIndex - 9;
-            this.requestInFlight = true;
-            client.invSelectSlot(this.bot.name, hotbar).whenComplete(this::applyInventoryResponse);
-            return true;
+        if (menuSlotIndex >= 9 && menuSlotIndex <= 17) {
+            int hotbar = menuSlotIndex - 9;
+            long seq = beginMutation();
+            client.invSelectSlot(this.bot.name, hotbar).whenComplete((j, e) -> handleMutationResponse(seq, j, e));
         }
-
-        // Inventory item slot
-        int playerSlot = gridToPlayerSlot(gridIndex);
-        if (playerSlot >= 0) {
-            this.requestInFlight = true;
-            if (shiftDown) {
-                client.invQuickMove(this.bot.name, playerSlot).whenComplete(this::applyInventoryResponse);
-            } else if (doubleClick && !rightClick) {
-                client.invPickupAll(this.bot.name, playerSlot, false).whenComplete(this::applyInventoryResponse);
-            } else {
-                client.invClick(this.bot.name, playerSlot, rightClick).whenComplete(this::applyInventoryResponse);
-            }
-            return true;
-        }
-        return false;
     }
 
     @Override
-    public boolean keyPressed(KeyEvent event) {
-        if (event.key() == InputConstants.KEY_ESCAPE || event.key() == InputConstants.KEY_E) {
-            this.onClose();
-            return true;
-        }
-
+    protected void dispatchClick(int serverSlot, boolean rightClick) {
         BotControlClient client = this.bot.daemon();
-        if (client == null || !client.isConnected()) {
-            return super.keyPressed(event);
-        }
-
-        Minecraft mc = Minecraft.getInstance();
-        double mouseX = mc.mouseHandler.xpos() * this.width / Math.max(1, mc.getWindow().getScreenWidth());
-        double mouseY = mc.mouseHandler.ypos() * this.height / Math.max(1, mc.getWindow().getScreenHeight());
-        int gridIndex = getGridSlotAt(mouseX, mouseY);
-        int playerSlot = gridIndex >= 0 ? gridToPlayerSlot(gridIndex) : -1;
-
-        if (playerSlot >= 0) {
-            if (event.key() == InputConstants.KEY_Q) {
-                this.requestInFlight = true;
-                client.invDrop(this.bot.name, playerSlot, event.hasControlDown()).whenComplete(this::applyInventoryResponse);
-                return true;
-            }
-            if (event.key() == InputConstants.KEY_F) {
-                this.requestInFlight = true;
-                client.invSwapHotbar(this.bot.name, playerSlot, 40).whenComplete(this::applyInventoryResponse);
-                return true;
-            }
-            int hotbarKey = event.key() - InputConstants.KEY_1;
-            if (hotbarKey >= 0 && hotbarKey <= 8) {
-                this.requestInFlight = true;
-                client.invSwapHotbar(this.bot.name, playerSlot, hotbarKey).whenComplete(this::applyInventoryResponse);
-                return true;
-            }
-        }
-        return super.keyPressed(event);
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.invClick(this.bot.name, serverSlot, rightClick).whenComplete((j, e) -> handleMutationResponse(seq, j, e));
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        graphics.fill(0, 0, this.width, this.height, 0xB0000000);
-
-        graphics.fill(this.leftPos - 1, this.topPos - 1, this.leftPos + PANEL_WIDTH + 1, this.topPos + PANEL_HEIGHT + 1, 0xFF000000);
-        graphics.fill(this.leftPos, this.topPos, this.leftPos + PANEL_WIDTH, this.topPos + PANEL_HEIGHT, 0xFFC6C6C6);
-        graphics.text(this.font, this.title, this.leftPos + 8, this.topPos + 7, 0xFF404040);
-
-        int gx = this.leftPos + 7;
-        int gy = this.topPos + 20;
-        int hoveredGrid = getGridSlotAt(mouseX, mouseY);
-        List<Component> tooltip = null;
-
-        for (int row = 0; row < ROWS; row++) {
-            for (int col = 0; col < COLS; col++) {
-                int idx = row * COLS + col;
-                int sx = gx + col * SLOT_SIZE;
-                int sy = gy + row * SLOT_SIZE;
-
-                boolean isActiveHotbarButton = idx >= 9 && idx <= 17 && (idx - 9) == this.data.heldSlot;
-                boolean isActiveHotbarSlot = idx >= 45 && idx <= 53 && (idx - 45) == this.data.heldSlot;
-                boolean isButtonOn = (idx == 5 && "interval:12".equals(this.data.attackMode))
-                        || (idx == 6 && "continuous".equals(this.data.attackMode))
-                        || (idx == 8 && "continuous".equals(this.data.useMode));
-
-                int slotBg = 0xFF8B8B8B;
-                if (isActiveHotbarButton || isButtonOn) {
-                    slotBg = 0xFF55AA55;
-                } else if (isActiveHotbarSlot) {
-                    slotBg = 0xFF7FA87F;
-                } else if (idx == 0) {
-                    slotBg = 0xFFAA5555;
-                }
-
-                graphics.fill(sx, sy, sx + 17, sy + 17, 0xFF373737);
-                graphics.fill(sx + 1, sy + 1, sx + 17, sy + 17, 0xFFFFFFFF);
-                graphics.fill(sx + 1, sy + 1, sx + 16, sy + 16, slotBg);
-
-                ItemStack display = getDisplayStack(idx);
-                if (!display.isEmpty()) {
-                    graphics.item(display, sx + 1, sy + 1);
-                    graphics.itemDecorations(this.font, display, sx + 1, sy + 1);
-                }
-
-                if (idx == hoveredGrid) {
-                    graphics.fill(sx + 1, sy + 1, sx + 16, sy + 16, 0x80FFFFFF);
-                    tooltip = getTooltipLines(idx, display);
-                }
-            }
-        }
-
-        if (!this.data.cursor.isEmpty()) {
-            graphics.item(this.data.cursor, mouseX - 8, mouseY - 8);
-            graphics.itemDecorations(this.font, this.data.cursor, mouseX - 8, mouseY - 8);
-        }
-
-        graphics.centeredText(this.font, Component.literal(this.footerNote),
-                this.width / 2, this.topPos + PANEL_HEIGHT + 6, 0xFFDDDDDD);
-
-        if (tooltip != null && !tooltip.isEmpty()) {
-            graphics.setComponentTooltipForNextFrame(this.font, tooltip, mouseX, mouseY);
-        }
-
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-    }
-
-    private ItemStack getDisplayStack(int gridIndex) {
-        if (gridIndex == 0) {
-            return new ItemStack(Items.BARRIER);
-        }
-        if (gridIndex == 5) {
-            return new ItemStack("interval:12".equals(this.data.attackMode) ? Items.IRON_SWORD : Items.STRUCTURE_VOID);
-        }
-        if (gridIndex == 6) {
-            return new ItemStack("continuous".equals(this.data.attackMode) ? Items.NETHERITE_SWORD : Items.STRUCTURE_VOID);
-        }
-        if (gridIndex == 8) {
-            return new ItemStack("continuous".equals(this.data.useMode) ? Items.FISHING_ROD : Items.STRUCTURE_VOID);
-        }
-        if (gridIndex >= 9 && gridIndex <= 17) {
-            int num = gridIndex - 8;
-            boolean active = (gridIndex - 9) == this.data.heldSlot;
-            return new ItemStack(active ? Items.STAINED_GLASS_PANE.lime() : Items.STAINED_GLASS_PANE.gray(), num);
-        }
-        int playerSlot = gridToPlayerSlot(gridIndex);
-        return playerSlot >= 0 ? this.data.getSlot(playerSlot) : ItemStack.EMPTY;
-    }
-
-    private List<Component> getTooltipLines(int gridIndex, ItemStack display) {
-        List<Component> lines = new ArrayList<>();
-        switch (gridIndex) {
-            case 0 -> lines.add(Component.literal("§c停止所有动作"));
-            case 5 -> lines.add(Component.literal("§e间隔 12 gt攻击："
-                    + ("interval:12".equals(this.data.attackMode) ? "§a开启" : "§c关闭")));
-            case 6 -> lines.add(Component.literal("§e一直左键："
-                    + ("continuous".equals(this.data.attackMode) ? "§a开启" : "§c关闭")));
-            case 8 -> lines.add(Component.literal("§b一直右键："
-                    + ("continuous".equals(this.data.useMode) ? "§a开启" : "§c关闭")));
-            default -> {
-                if (gridIndex >= 9 && gridIndex <= 17) {
-                    lines.add(Component.literal("§f快捷栏：" + (gridIndex - 8)));
-                } else if (!display.isEmpty()) {
-                    lines.addAll(Screen.getTooltipFromItem(Minecraft.getInstance(), display));
-                    if (display.isDamageableItem() && display.getDamageValue() > 0) {
-                        lines.add(Component.literal("§7耐久: " + (display.getMaxDamage() - display.getDamageValue())
-                                + "/" + display.getMaxDamage()));
-                    }
-                } else {
-                    String hint = switch (gridIndex) {
-                        case 1 -> "§7头盔槽";
-                        case 2 -> "§7胸甲槽";
-                        case 3 -> "§7护腿槽";
-                        case 4 -> "§7靴子槽";
-                        case 7 -> "§7副手槽";
-                        default -> null;
-                    };
-                    if (hint != null) lines.add(Component.literal(hint));
-                }
-            }
-        }
-        return lines;
+    protected void dispatchQuickMove(int serverSlot) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.invQuickMove(this.bot.name, serverSlot).whenComplete((j, e) -> handleMutationResponse(seq, j, e));
     }
 
     @Override
-    public void onClose() {
-        Minecraft.getInstance().gui.setScreen(this.parent);
+    protected void dispatchSwapHotbar(int serverSlot, int hotbar) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.invSwapHotbar(this.bot.name, serverSlot, hotbar).whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void dispatchDrop(int serverSlot, boolean whole) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.invDrop(this.bot.name, serverSlot, whole).whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void dispatchPickupAll(int serverSlot, boolean rightClick) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.invPickupAll(this.bot.name, serverSlot, rightClick).whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void dispatchDrag(boolean rightClick, List<Integer> serverSlots, int maxStackSize) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.invDrag(this.bot.name, rightClick, serverSlots, maxStackSize)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.extractBackground(graphics, mouseX, mouseY, delta);
+        int left = (this.width - this.imageWidth) / 2;
+        int top = (this.height - this.imageHeight) / 2;
+        // Native vanilla generic_54.png top 6 rows (176x125) + bottom frame border (176x7)
+        graphics.blit(RenderPipelines.GUI_TEXTURED, CONTAINER_BACKGROUND, left, top, 0.0f, 0.0f,
+                this.imageWidth, TOP_FRAME_HEIGHT, 256, 256);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, CONTAINER_BACKGROUND, left, top + TOP_FRAME_HEIGHT, 0.0f, 215.0f,
+                this.imageWidth, BOTTOM_BORDER_HEIGHT, 256, 256);
+    }
+
+    @Override
+    protected void extractLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        // Draw only the bot inventory title (no bottom real-player inventory label on this 6-row view)
+        graphics.text(this.font, this.title, this.titleLabelX, this.titleLabelY, 0xFF404040, false);
     }
 }

@@ -6,68 +6,133 @@ import com.mccfakeplayer.bot.BotControlClient;
 import com.mccfakeplayer.bot.BotInstance;
 import com.mccfakeplayer.bot.BotManager;
 import com.mccfakeplayer.config.ModConfig;
-import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.KeyEvent;
-import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * GCA-aligned Ender Chest viewer & editor backed by server {@code /enderchest} container packets.
- * Layout matches {@code dev.dubhe.gugle.carpet.tools.player.PlayerEnderChestContainer}:
+ * GCA-aligned Ender Chest screen extending vanilla {@link net.minecraft.client.gui.screens.inventory.AbstractContainerScreen},
+ * backed by the bot's server-side {@code /enderchest} open container.
+ * <p>
+ * Pixel-identical 176x222 {@code generic_54.png} layout matching {@code PlayerEnderChestContainer}:
  * <ul>
- *   <li>Rows 0-2 (0-26): GCA control panel ([0: Sneak], [1: Stop All], [2: Back to Inventory], [3-25: None], [26: Quit Bot])</li>
- *   <li>Rows 3-5 (27-53): Bot's 27 Ender Chest slots (server container slots 0..26)</li>
- *   <li>Bottom 4 rows: Bot's 36 inventory slots (27 main + 9 hotbar, server container slots N..N+35) for moving items freely</li>
+ *   <li>Rows 0-2 (0-26): GCA controls ([0: Sneak], [1: Stop All], [2-25: None], [26: Quit Bot])</li>
+ *   <li>Rows 3-5 (27-53): Bot's 27 Ender Chest slots (server slots 0..26)</li>
+ *   <li>Bottom 4 rows (54-89): Bot's 36 inventory slots (27 main + 9 hotbar, server slots N..N+35)</li>
  * </ul>
  */
-public final class BotEnderChestScreen extends Screen {
-    private static final int COLS = 9;
-    private static final int TOP_ROWS = 6;
-    private static final int SLOT_SIZE = 18;
-    private static final int PANEL_WIDTH = COLS * SLOT_SIZE + 14;
-    private static final int TOP_GRID_OFFSET_Y = 17;
-    private static final int INV_LABEL_OFFSET_Y = TOP_GRID_OFFSET_Y + TOP_ROWS * SLOT_SIZE + 3;
-    private static final int MAIN_INV_OFFSET_Y = INV_LABEL_OFFSET_Y + 11;
-    private static final int HOTBAR_OFFSET_Y = MAIN_INV_OFFSET_Y + 3 * SLOT_SIZE + 4;
-    private static final int PANEL_HEIGHT = HOTBAR_OFFSET_Y + SLOT_SIZE + 7;
+public final class BotEnderChestScreen extends AbstractBotContainerScreen {
+    private static final int IMAGE_WIDTH = 176;
+    private static final int TOP_HEIGHT = 125;    // 17px header + 6 * 18px rows
+    private static final int BOTTOM_HEIGHT = 96;  // 14px label + 3 * 18px main + 4px gap + 18px hotbar + 7px border
+    private static final int IMAGE_HEIGHT = 222;  // 114 + 6 * 18 (exact vanilla 6-row ContainerScreen)
 
-    private final Screen parent;
-    private final BotInstance bot;
-    private volatile BotContainerData data;
-    private int leftPos;
-    private int topPos;
-    private volatile long lastRefreshMs = 0L;
-    private volatile boolean requestInFlight = false;
+    private static final Component BOT_INVENTORY_LABEL =
+            Component.translatable("screen.mccfakeplayer.bot_inventory_label");
+
+    private final SimpleContainer buttonContainer;
+    private final SimpleContainer enderContainer;
+    private final SimpleContainer botInvContainer;
+    private final List<BotGuiSlot> enderSlots;
+    private final List<BotGuiSlot> botInvSlots;
+
+    private BotContainerData data;
     private boolean openRequested = false;
-    private boolean closeServerContainerOnExit = true;
-    private volatile String footerNote = "正在执行 /enderchest 打开假人末影箱...";
+    private final AtomicBoolean closedOnServer = new AtomicBoolean(false);
 
     public BotEnderChestScreen(Screen parent, BotInstance bot) {
-        super(Component.translatable("screen.mccfakeplayer.enderchest.title", bot.name));
-        this.parent = parent;
-        this.bot = bot;
+        this(new BuildState(), parent, bot);
+    }
+
+    private BotEnderChestScreen(BuildState state, Screen parent, BotInstance bot) {
+        super(
+                state.menu,
+                Objects.requireNonNull(Minecraft.getInstance().player, "Local player required").getInventory(),
+                Component.translatable("screen.mccfakeplayer.enderchest.title", bot.name),
+                IMAGE_WIDTH,
+                IMAGE_HEIGHT,
+                parent,
+                bot);
+        this.inventoryLabelY = this.imageHeight - 94;
+        this.buttonContainer = state.buttonContainer;
+        this.enderContainer = state.enderContainer;
+        this.botInvContainer = state.botInvContainer;
+        this.enderSlots = state.enderSlots;
+        this.botInvSlots = state.botInvSlots;
         this.data = bot.lastContainer;
+        this.statusNote = "正在执行 " + ModConfig.get().enderChestCommand + " 打开末影箱...";
+        syncMenuFromData(this.data);
+    }
+
+    private static final class BuildState {
+        final BotGuiMenu menu = new BotGuiMenu();
+        final SimpleContainer buttonContainer = new SimpleContainer(27);
+        final SimpleContainer enderContainer = new SimpleContainer(27);
+        final SimpleContainer botInvContainer = new SimpleContainer(36);
+        final List<BotGuiSlot> enderSlots = new ArrayList<>(27);
+        final List<BotGuiSlot> botInvSlots = new ArrayList<>(36);
+
+        BuildState() {
+            // Rows 0-2 (0..26): GCA control buttons
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 9; col++) {
+                    int idx = row * 9 + col;
+                    menu.addBotSlot(new BotGuiSlot(buttonContainer, idx, 8 + col * 18, 18 + row * 18, true, null, -1, null));
+                }
+            }
+
+            // Rows 3-5 (27..53): Bot's 27 Ender Chest slots (server slots 0..26)
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 9; col++) {
+                    int ecIdx = row * 9 + col;
+                    BotGuiSlot slot = new BotGuiSlot(
+                            enderContainer, ecIdx, 8 + col * 18, 18 + (row + 3) * 18, false, null, ecIdx, null);
+                    menu.addBotSlot(slot);
+                    enderSlots.add(slot);
+                }
+            }
+
+            // Bottom 3 rows (54..80): Bot's 27 main inventory slots (y = 140 + row * 18)
+            for (int row = 0; row < 3; row++) {
+                for (int col = 0; col < 9; col++) {
+                    int invIdx = row * 9 + col;
+                    BotGuiSlot slot = new BotGuiSlot(
+                            botInvContainer, invIdx, 8 + col * 18, 140 + row * 18, false, null, 27 + invIdx, null);
+                    menu.addBotSlot(slot);
+                    botInvSlots.add(slot);
+                }
+            }
+
+            // Bottom hotbar row (81..89): Bot's 9 hotbar slots (y = 198)
+            for (int col = 0; col < 9; col++) {
+                int invIdx = 27 + col;
+                BotGuiSlot slot = new BotGuiSlot(
+                        botInvContainer, invIdx, 8 + col * 18, 198, false, null, 27 + invIdx, null);
+                menu.addBotSlot(slot);
+                botInvSlots.add(slot);
+            }
+        }
     }
 
     @Override
     protected void init() {
-        this.leftPos = (this.width - PANEL_WIDTH) / 2;
-        this.topPos = (this.height - PANEL_HEIGHT) / 2;
+        super.init();
 
         this.addRenderableWidget(Button.builder(Component.literal("重开"), btn -> openEnderChest(true))
-                .bounds(this.leftPos + PANEL_WIDTH - 92, this.topPos - 21, 40, 18).build());
+                .bounds(this.leftPos + this.imageWidth - 92, this.topPos - 20, 40, 18).build());
 
         this.addRenderableWidget(Button.builder(Component.literal("背包"), btn -> switchToInventory())
-                .bounds(this.leftPos + PANEL_WIDTH - 48, this.topPos - 21, 48, 18).build());
+                .bounds(this.leftPos + this.imageWidth - 48, this.topPos - 20, 48, 18).build());
 
         if (!this.openRequested) {
             this.openRequested = true;
@@ -76,22 +141,32 @@ public final class BotEnderChestScreen extends Screen {
     }
 
     private void switchToInventory() {
-        closeContainerOnServer();
-        this.closeServerContainerOnExit = false;
+        closeContainerOnServerOnce();
         Minecraft.getInstance().gui.setScreen(new BotInventoryScreen(this.parent, this.bot));
     }
 
     private void openEnderChest(boolean forceReopen) {
         BotControlClient client = this.bot.daemon();
         if (client == null || !client.isConnected()) {
-            this.footerNote = "§c未连接到 Mcc.BotServer 守护进程";
+            this.statusNote = "§c未连接到 Mcc.BotServer 守护进程";
             return;
         }
         String cmd = ModConfig.get().enderChestCommand;
-        this.footerNote = "正在执行 " + cmd + " 打开末影箱...";
-        this.requestInFlight = true;
-        this.lastRefreshMs = System.currentTimeMillis();
-        client.containerOpen(this.bot.name, cmd, forceReopen).whenComplete(this::applyContainerResponse);
+        this.statusNote = "正在执行 " + cmd + " 打开末影箱...";
+        this.closedOnServer.set(false);
+        long seq = beginMutation();
+        client.containerOpen(this.bot.name, cmd, forceReopen)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void containerTick() {
+        super.containerTick();
+        long now = System.currentTimeMillis();
+        if (!this.pollInFlight && !hasInFlightMutations() && !this.isQuickCrafting
+                && this.data.open && now - this.lastRefreshMs >= 500L) {
+            refreshNow();
+        }
     }
 
     private void refreshNow() {
@@ -99,362 +174,213 @@ public final class BotEnderChestScreen extends Screen {
         if (client == null || !client.isConnected() || !this.data.open) {
             return;
         }
-        this.requestInFlight = true;
+        this.pollInFlight = true;
         this.lastRefreshMs = System.currentTimeMillis();
-        client.containerSnapshot(this.bot.name).whenComplete((json, err) -> {
-            this.requestInFlight = false;
-            if (err == null && json != null) {
+        long pollStartSeq = currentMutationSeq();
+        client.containerSnapshot(this.bot.name).whenComplete((json, err) -> Minecraft.getInstance().execute(() -> {
+            this.pollInFlight = false;
+            if (err == null && json != null && canApplyPollResult(pollStartSeq)) {
                 BotContainerData snap = BotContainerData.fromJson(json);
-                this.bot.updateFromContainer(snap);
-                this.data = snap;
+                applyContainerSnapshot(snap);
                 if (!snap.open) {
-                    this.footerNote = "§e服务端已关闭末影箱窗口，可点击右上角「重开」";
+                    this.statusNote = "§e服务端已关闭末影箱窗口，可点击右上角「重开」";
+                }
+            }
+        }));
+    }
+
+    private void handleMutationResponse(long seq, JsonObject json, Throwable err) {
+        endMutation(seq, () -> {
+            if (err != null) {
+                this.statusNote = "§c打开/操作失败: " + err.getMessage();
+                if (this.data.open) {
+                    refreshNow();
+                }
+                return;
+            }
+            if (json != null) {
+                BotContainerData snap = BotContainerData.fromJson(json);
+                applyContainerSnapshot(snap);
+                if (snap.open) {
+                    this.statusNote = "";
+                } else {
+                    this.statusNote = "§e未检测到已打开的末影箱窗口，请确认服务器支持 " + ModConfig.get().enderChestCommand;
                 }
             }
         });
     }
 
-    private void applyContainerResponse(JsonObject json, Throwable err) {
-        this.requestInFlight = false;
-        this.lastRefreshMs = System.currentTimeMillis();
-        if (err != null) {
-            this.footerNote = "§c打开/操作失败: " + err.getMessage();
-            return;
+    private void applyContainerSnapshot(BotContainerData snap) {
+        this.bot.updateFromContainer(snap);
+        this.data = snap;
+        syncMenuFromData(snap);
+    }
+
+    private void syncMenuFromData(BotContainerData snap) {
+        // GCA PlayerEnderChestContainer top 27 button slots
+        this.buttonContainer.setItem(0, gcaToggleItem(snap.sneaking, "潜行：" + (snap.sneaking ? "开启" : "关闭")));
+        this.buttonContainer.setItem(1, gcaResetButtonItem("停止所有动作"));
+        for (int i = 2; i < 26; i++) {
+            this.buttonContainer.setItem(i, gcaNoneButtonItem());
         }
-        if (json != null) {
-            BotContainerData snap = BotContainerData.fromJson(json);
-            this.bot.updateFromContainer(snap);
-            this.data = snap;
-            if (snap.open) {
-                this.footerNote = "左键/右键 | 双击归集 | Shift快移 | Q丢弃 | 1-9交换";
+        this.buttonContainer.setItem(26, gcaResetButtonItem("退出游戏"));
+
+        int ecCount = snap.open ? Math.max(0, snap.containerSlotCount) : 0;
+
+        // Top 27 Ender Chest slots (server slots 0..min(26, ecCount-1))
+        for (int i = 0; i < 27; i++) {
+            BotGuiSlot slot = this.enderSlots.get(i);
+            if (snap.open && i < ecCount) {
+                slot.setServerSlot(i);
+                this.enderContainer.setItem(i, copyOrEmpty(snap.getSlot(i)));
             } else {
-                this.footerNote = "§e未检测到已打开的末影箱窗口，请确认服务器支持 " + ModConfig.get().enderChestCommand;
+                slot.setServerSlot(-1);
+                this.enderContainer.setItem(i, ItemStack.EMPTY);
             }
         }
+
+        // Bottom 36 Bot Inventory slots (server slots ecCount .. ecCount + 35)
+        for (int i = 0; i < 36; i++) {
+            BotGuiSlot slot = this.botInvSlots.get(i);
+            int serverSlot = ecCount + i;
+            if (snap.open && serverSlot < snap.slots.length) {
+                slot.setServerSlot(serverSlot);
+                this.botInvContainer.setItem(i, copyOrEmpty(snap.getSlot(serverSlot)));
+            } else {
+                slot.setServerSlot(-1);
+                this.botInvContainer.setItem(i, ItemStack.EMPTY);
+            }
+        }
+
+        this.menu.setCarried(snap.open ? copyOrEmpty(snap.cursor) : ItemStack.EMPTY);
+    }
+
+    private static ItemStack copyOrEmpty(ItemStack stack) {
+        return stack == null || stack.isEmpty() ? ItemStack.EMPTY : stack.copy();
     }
 
     @Override
-    public void tick() {
-        super.tick();
-        long now = System.currentTimeMillis();
-        if (!this.requestInFlight && this.data.open && now - this.lastRefreshMs >= 500L) {
-            refreshNow();
-        }
-    }
-
-    /**
-     * Hit-tests the screen and returns a tagged slot identifier:
-     * <ul>
-     *   <li>{@code 0..26}: GCA control button slot (rows 0-2)</li>
-     *   <li>{@code 100 + serverSlot}: live server container slot (ender chest 0..26, bot main inv 27..53, bot hotbar 54..62)</li>
-     *   <li>{@code -1}: none</li>
-     * </ul>
-     */
-    private int hitTest(double mouseX, double mouseY) {
-        int gx = this.leftPos + 7;
-        if (mouseX < gx || mouseX >= gx + COLS * SLOT_SIZE) {
-            return -1;
-        }
-        int col = (int) ((mouseX - gx) / SLOT_SIZE);
-        if (col < 0 || col >= COLS) return -1;
-
-        // Top 6 rows: 0..2 control panel, 3..5 ender chest
-        int topY = this.topPos + TOP_GRID_OFFSET_Y;
-        if (mouseY >= topY && mouseY < topY + TOP_ROWS * SLOT_SIZE) {
-            int row = (int) ((mouseY - topY) / SLOT_SIZE);
-            int idx = row * COLS + col;
-            if (idx < 27) {
-                return idx; // GCA button slot
-            }
-            int ecIndex = idx - 27;
-            if (ecIndex < this.data.containerSlotCount) {
-                return 100 + ecIndex;
-            }
-            return -1;
-        }
-
-        // Bot's 27 main inventory slots (below ender chest)
-        int mainY = this.topPos + MAIN_INV_OFFSET_Y;
-        if (mouseY >= mainY && mouseY < mainY + 3 * SLOT_SIZE) {
-            int row = (int) ((mouseY - mainY) / SLOT_SIZE);
-            int serverSlot = this.data.containerSlotCount + row * COLS + col;
-            return serverSlot < this.data.slots.length ? 100 + serverSlot : -1;
-        }
-
-        // Bot's 9 hotbar slots
-        int hotbarY = this.topPos + HOTBAR_OFFSET_Y;
-        if (mouseY >= hotbarY && mouseY < hotbarY + SLOT_SIZE) {
-            int serverSlot = this.data.containerSlotCount + 27 + col;
-            return serverSlot < this.data.slots.length ? 100 + serverSlot : -1;
-        }
-
-        return -1;
-    }
-
-    private boolean isInsidePanel(double mouseX, double mouseY) {
-        return mouseX >= this.leftPos && mouseX <= this.leftPos + PANEL_WIDTH
-                && mouseY >= this.topPos && mouseY <= this.topPos + PANEL_HEIGHT;
+    protected boolean isRemoteReady() {
+        BotControlClient client = this.bot.daemon();
+        return client != null && client.isConnected() && this.data.open;
     }
 
     @Override
-    public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (super.mouseClicked(event, doubleClick)) {
-            return true;
-        }
-
+    protected void onGcaButtonClicked(int menuSlotIndex) {
         BotControlClient client = this.bot.daemon();
         if (client == null || !client.isConnected()) {
-            return false;
+            return;
         }
-
-        boolean rightClick = event.button() == 1;
-        int hit = hitTest(event.x(), event.y());
-        if (hit >= 0 && hit < 27) {
-            return handleGcaButtonClick(client, hit);
-        }
-        if (hit >= 100 && this.data.open) {
-            int serverSlot = hit - 100;
-            this.requestInFlight = true;
-            if (event.hasShiftDown()) {
-                client.containerQuickMove(this.bot.name, serverSlot).whenComplete(this::applyContainerResponse);
-            } else if (doubleClick && !rightClick) {
-                client.containerPickupAll(this.bot.name, serverSlot, false).whenComplete(this::applyContainerResponse);
-            } else {
-                client.containerClick(this.bot.name, serverSlot, rightClick).whenComplete(this::applyContainerResponse);
-            }
-            return true;
-        }
-
-        if (!isInsidePanel(event.x(), event.y()) && this.data.open && !this.data.cursor.isEmpty()) {
-            this.requestInFlight = true;
-            client.containerClick(this.bot.name, -999, rightClick).whenComplete(this::applyContainerResponse);
-            return true;
-        }
-
-        return false;
-    }
-
-    private boolean handleGcaButtonClick(BotControlClient client, int btnSlot) {
-        // Aligned with GCA PlayerEnderChestContainer.java:
-        // Slot 0 = Sneak toggle, Slot 26 = Quit/Kill bot
-        if (btnSlot == 0) {
+        if (menuSlotIndex == 0) {
             boolean nextSneak = !this.data.sneaking;
-            client.sneak(this.bot.name, nextSneak).whenComplete((j, e) -> refreshNow());
-            return true;
+            client.sneak(this.bot.name, nextSneak).whenComplete((j, e) -> {
+                if (e == null) {
+                    Minecraft.getInstance().execute(() ->
+                            this.buttonContainer.setItem(0, gcaToggleItem(nextSneak, "潜行：" + (nextSneak ? "开启" : "关闭"))));
+                }
+                refreshNow();
+            });
+            return;
         }
-        if (btnSlot == 1) {
+        if (menuSlotIndex == 1) {
             client.stopAll(this.bot.name).whenComplete((j, e) -> refreshNow());
-            return true;
+            return;
         }
-        if (btnSlot == 2) {
-            switchToInventory();
-            return true;
-        }
-        if (btnSlot == 26) {
-            this.closeServerContainerOnExit = false;
+        if (menuSlotIndex == 26) {
+            this.closedOnServer.set(true);
             BotManager.get().kill(this.bot.name);
             Minecraft.getInstance().gui.setScreen(this.parent);
-            return true;
         }
-        return true;
     }
 
     @Override
-    public boolean keyPressed(KeyEvent event) {
-        if (event.key() == InputConstants.KEY_ESCAPE || event.key() == InputConstants.KEY_E) {
-            this.onClose();
-            return true;
-        }
-
+    protected void dispatchClick(int serverSlot, boolean rightClick) {
         BotControlClient client = this.bot.daemon();
-        if (client == null || !client.isConnected() || !this.data.open) {
-            return super.keyPressed(event);
-        }
-
-        Minecraft mc = Minecraft.getInstance();
-        double mouseX = mc.mouseHandler.xpos() * this.width / Math.max(1, mc.getWindow().getScreenWidth());
-        double mouseY = mc.mouseHandler.ypos() * this.height / Math.max(1, mc.getWindow().getScreenHeight());
-        int hit = hitTest(mouseX, mouseY);
-        if (hit >= 100) {
-            int serverSlot = hit - 100;
-            if (event.key() == InputConstants.KEY_Q) {
-                this.requestInFlight = true;
-                client.containerDrop(this.bot.name, serverSlot, event.hasControlDown()).whenComplete(this::applyContainerResponse);
-                return true;
-            }
-            if (event.key() == InputConstants.KEY_F) {
-                this.requestInFlight = true;
-                client.containerSwapHotbar(this.bot.name, serverSlot, 40).whenComplete(this::applyContainerResponse);
-                return true;
-            }
-            int hotbarKey = event.key() - InputConstants.KEY_1;
-            if (hotbarKey >= 0 && hotbarKey <= 8) {
-                this.requestInFlight = true;
-                client.containerSwapHotbar(this.bot.name, serverSlot, hotbarKey).whenComplete(this::applyContainerResponse);
-                return true;
-            }
-        }
-        return super.keyPressed(event);
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.containerClick(this.bot.name, serverSlot, rightClick)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
     }
 
     @Override
-    public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
-        graphics.fill(0, 0, this.width, this.height, 0xB0000000);
-
-        graphics.fill(this.leftPos - 1, this.topPos - 1, this.leftPos + PANEL_WIDTH + 1, this.topPos + PANEL_HEIGHT + 1, 0xFF000000);
-        graphics.fill(this.leftPos, this.topPos, this.leftPos + PANEL_WIDTH, this.topPos + PANEL_HEIGHT, 0xFFC6C6C6);
-        graphics.text(this.font, this.title, this.leftPos + 8, this.topPos + 6, 0xFF404040);
-
-        int gx = this.leftPos + 7;
-        int hoveredHit = hitTest(mouseX, mouseY);
-        List<Component> tooltip = null;
-
-        // Top 6 rows: 0..2 GCA control bar, 3..5 Ender Chest (27 slots)
-        int topY = this.topPos + TOP_GRID_OFFSET_Y;
-        for (int row = 0; row < TOP_ROWS; row++) {
-            for (int col = 0; col < COLS; col++) {
-                int idx = row * COLS + col;
-                int sx = gx + col * SLOT_SIZE;
-                int sy = topY + row * SLOT_SIZE;
-
-                int slotBg = 0xFF8B8B8B;
-                ItemStack display;
-                int hitId;
-                if (idx < 27) {
-                    hitId = idx;
-                    if (idx == 0 && this.data.sneaking) {
-                        slotBg = 0xFF55AA55;
-                    } else if (idx == 26 || idx == 1) {
-                        slotBg = 0xFFAA5555;
-                    } else if (idx == 2) {
-                        slotBg = 0xFF6B8EAA;
-                    }
-                    display = getGcaButtonStack(idx);
-                } else {
-                    int ecSlot = idx - 27;
-                    hitId = 100 + ecSlot;
-                    slotBg = 0xFF7D778E; // Subtle ender-purple tint for ender chest slots
-                    display = this.data.open && ecSlot < this.data.containerSlotCount
-                            ? this.data.getSlot(ecSlot)
-                            : ItemStack.EMPTY;
-                }
-
-                drawSlot(graphics, sx, sy, slotBg, display, hitId == hoveredHit);
-                if (hitId == hoveredHit) {
-                    tooltip = idx < 27 ? getGcaButtonTooltip(idx) : getItemTooltip(display, "§7末影箱槽位 " + (idx - 26));
-                }
-            }
-        }
-
-        // Bot inventory section header
-        graphics.text(this.font, Component.literal("假人背包"), this.leftPos + 8, this.topPos + INV_LABEL_OFFSET_Y, 0xFF404040);
-
-        // Bot's 27 main inventory slots
-        int mainY = this.topPos + MAIN_INV_OFFSET_Y;
-        for (int row = 0; row < 3; row++) {
-            for (int col = 0; col < COLS; col++) {
-                int serverSlot = this.data.containerSlotCount + row * COLS + col;
-                int sx = gx + col * SLOT_SIZE;
-                int sy = mainY + row * SLOT_SIZE;
-                int hitId = 100 + serverSlot;
-                ItemStack display = this.data.open ? this.data.getSlot(serverSlot) : ItemStack.EMPTY;
-                drawSlot(graphics, sx, sy, 0xFF8B8B8B, display, hitId == hoveredHit);
-                if (hitId == hoveredHit) {
-                    tooltip = getItemTooltip(display, null);
-                }
-            }
-        }
-
-        // Bot's 9 hotbar slots
-        int hotbarY = this.topPos + HOTBAR_OFFSET_Y;
-        for (int col = 0; col < COLS; col++) {
-            int serverSlot = this.data.containerSlotCount + 27 + col;
-            int sx = gx + col * SLOT_SIZE;
-            int hitId = 100 + serverSlot;
-            int bg = col == this.data.heldSlot ? 0xFF7FA87F : 0xFF8B8B8B;
-            ItemStack display = this.data.open ? this.data.getSlot(serverSlot) : ItemStack.EMPTY;
-            drawSlot(graphics, sx, hotbarY, bg, display, hitId == hoveredHit);
-            if (hitId == hoveredHit) {
-                tooltip = getItemTooltip(display, null);
-            }
-        }
-
-        if (this.data.open && !this.data.cursor.isEmpty()) {
-            graphics.item(this.data.cursor, mouseX - 8, mouseY - 8);
-            graphics.itemDecorations(this.font, this.data.cursor, mouseX - 8, mouseY - 8);
-        }
-
-        graphics.centeredText(this.font, Component.literal(this.footerNote),
-                this.width / 2, this.topPos + PANEL_HEIGHT + 5, 0xFFDDDDDD);
-
-        if (tooltip != null && !tooltip.isEmpty()) {
-            graphics.setComponentTooltipForNextFrame(this.font, tooltip, mouseX, mouseY);
-        }
-
-        super.extractRenderState(graphics, mouseX, mouseY, delta);
-    }
-
-    private void drawSlot(GuiGraphicsExtractor graphics, int sx, int sy, int bg, ItemStack display, boolean hovered) {
-        graphics.fill(sx, sy, sx + 17, sy + 17, 0xFF373737);
-        graphics.fill(sx + 1, sy + 1, sx + 17, sy + 17, 0xFFFFFFFF);
-        graphics.fill(sx + 1, sy + 1, sx + 16, sy + 16, bg);
-        if (!display.isEmpty()) {
-            graphics.item(display, sx + 1, sy + 1);
-            graphics.itemDecorations(this.font, display, sx + 1, sy + 1);
-        }
-        if (hovered) {
-            graphics.fill(sx + 1, sy + 1, sx + 16, sy + 16, 0x80FFFFFF);
-        }
-    }
-
-    private ItemStack getGcaButtonStack(int btnSlot) {
-        return switch (btnSlot) {
-            case 0 -> new ItemStack(this.data.sneaking ? Items.BARRIER : Items.STRUCTURE_VOID);
-            case 1 -> new ItemStack(Items.BARRIER);
-            case 2 -> new ItemStack(Items.CHEST);
-            case 26 -> new ItemStack(Items.BARRIER);
-            default -> new ItemStack(Items.STAINED_GLASS_PANE.red());
-        };
-    }
-
-    private List<Component> getGcaButtonTooltip(int btnSlot) {
-        List<Component> lines = new ArrayList<>();
-        switch (btnSlot) {
-            case 0 -> lines.add(Component.literal("§e潜行：" + (this.data.sneaking ? "§a开启" : "§c关闭")));
-            case 1 -> lines.add(Component.literal("§c停止所有动作"));
-            case 2 -> lines.add(Component.literal("§b切回假人背包"));
-            case 26 -> lines.add(Component.literal("§c退出游戏（下线该假人）"));
-            default -> lines.add(Component.literal("§7暂无功能"));
-        }
-        return lines;
-    }
-
-    private List<Component> getItemTooltip(ItemStack display, String emptyHint) {
-        List<Component> lines = new ArrayList<>();
-        if (!display.isEmpty()) {
-            lines.addAll(Screen.getTooltipFromItem(Minecraft.getInstance(), display));
-            if (display.isDamageableItem() && display.getDamageValue() > 0) {
-                lines.add(Component.literal("§7耐久: " + (display.getMaxDamage() - display.getDamageValue())
-                        + "/" + display.getMaxDamage()));
-            }
-        } else if (emptyHint != null) {
-            lines.add(Component.literal(emptyHint));
-        }
-        return lines;
-    }
-
-    private void closeContainerOnServer() {
+    protected void dispatchQuickMove(int serverSlot) {
         BotControlClient client = this.bot.daemon();
-        if (client != null && client.isConnected()) {
-            client.containerClose(this.bot.name).exceptionally(e -> null);
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.containerQuickMove(this.bot.name, serverSlot)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void dispatchSwapHotbar(int serverSlot, int hotbar) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.containerSwapHotbar(this.bot.name, serverSlot, hotbar)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void dispatchDrop(int serverSlot, boolean whole) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.containerDrop(this.bot.name, serverSlot, whole)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void dispatchPickupAll(int serverSlot, boolean rightClick) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.containerPickupAll(this.bot.name, serverSlot, rightClick)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    protected void dispatchDrag(boolean rightClick, List<Integer> serverSlots, int maxStackSize) {
+        BotControlClient client = this.bot.daemon();
+        if (client == null || !client.isConnected()) return;
+        long seq = beginMutation();
+        client.containerDrag(this.bot.name, rightClick, serverSlots, maxStackSize)
+                .whenComplete((j, e) -> handleMutationResponse(seq, j, e));
+    }
+
+    @Override
+    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        super.extractBackground(graphics, mouseX, mouseY, delta);
+        int left = (this.width - this.imageWidth) / 2;
+        int top = (this.height - this.imageHeight) / 2;
+        // Verbatim vanilla 6-row ContainerScreen generic_54.png blit
+        graphics.blit(RenderPipelines.GUI_TEXTURED, CONTAINER_BACKGROUND, left, top, 0.0f, 0.0f,
+                this.imageWidth, TOP_HEIGHT, 256, 256);
+        graphics.blit(RenderPipelines.GUI_TEXTURED, CONTAINER_BACKGROUND, left, top + TOP_HEIGHT, 0.0f, 126.0f,
+                this.imageWidth, BOTTOM_HEIGHT, 256, 256);
+    }
+
+    @Override
+    protected void extractLabels(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
+        graphics.text(this.font, this.title, this.titleLabelX, this.titleLabelY, 0xFF404040, false);
+        graphics.text(this.font, BOT_INVENTORY_LABEL, this.inventoryLabelX, this.inventoryLabelY, 0xFF404040, false);
+    }
+
+    private void closeContainerOnServerOnce() {
+        if (this.closedOnServer.compareAndSet(false, true)) {
+            BotControlClient client = this.bot.daemon();
+            if (client != null && client.isConnected()) {
+                client.containerClose(this.bot.name).exceptionally(e -> null);
+            }
         }
     }
 
     @Override
-    public void onClose() {
-        if (this.closeServerContainerOnExit) {
-            closeContainerOnServer();
-        }
-        Minecraft.getInstance().gui.setScreen(this.parent);
+    protected void onBotScreenClose() {
+        closeContainerOnServerOnce();
+    }
+
+    @Override
+    protected void onBotScreenRemoved() {
+        closeContainerOnServerOnce();
     }
 }

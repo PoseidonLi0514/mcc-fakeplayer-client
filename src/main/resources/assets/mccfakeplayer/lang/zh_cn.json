@@ -4,6 +4,7 @@
   "key.mccfakeplayer.open_config": "打开服务端配置界面",
   "screen.mccfakeplayer.config.title": "Mcc.BotServer 精简服务端配置",
   "screen.mccfakeplayer.manager.title": "MCC 假人管理",
-  "screen.mccfakeplayer.inventory.title": "%s 的背包",
-  "screen.mccfakeplayer.enderchest.title": "%s 的末影箱"
+  "screen.mccfakeplayer.inventory.title": "%s的背包",
+  "screen.mccfakeplayer.enderchest.title": "%s的末影箱",
+  "screen.mccfakeplayer.bot_inventory_label": "假人背包"
 }

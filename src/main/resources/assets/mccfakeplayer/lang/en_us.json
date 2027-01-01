@@ -4,6 +4,7 @@
   "key.mccfakeplayer.open_config": "Open BotServer Config",
   "screen.mccfakeplayer.config.title": "Mcc.BotServer Config",
   "screen.mccfakeplayer.manager.title": "MCC Bot Manager",
-  "screen.mccfakeplayer.inventory.title": "Bot Inventory - %s",
-  "screen.mccfakeplayer.enderchest.title": "Bot Ender Chest - %s"
+  "screen.mccfakeplayer.inventory.title": "%s's Inventory",
+  "screen.mccfakeplayer.enderchest.title": "%s's Ender Chest",
+  "screen.mccfakeplayer.bot_inventory_label": "Bot Inventory"
 }
