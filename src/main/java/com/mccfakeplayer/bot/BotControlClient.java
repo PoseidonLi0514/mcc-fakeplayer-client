@@ -121,6 +121,7 @@ public final class BotControlClient implements Closeable {
             boolean autoAcceptTpa,
             boolean acceptTpahere,
             List<String> tpaAllowList,
+            List<String> tpahereAllowList,
             boolean autoReconnect) {
         JsonObject req = op("spawn_bot");
         req.addProperty("bot", botName);
@@ -130,16 +131,39 @@ public final class BotControlClient implements Closeable {
         req.addProperty("tpaDelayMs", 0);
         req.addProperty("autoReconnect", autoReconnect);
         req.addProperty("autoRespawn", true);
-        if (tpaAllowList != null && !tpaAllowList.isEmpty()) {
-            JsonArray arr = new JsonArray();
-            for (String s : tpaAllowList) {
+        req.add("tpaAllowList", toJsonStringArray(tpaAllowList));
+        if (tpahereAllowList != null) {
+            req.add("tpahereAllowList", toJsonStringArray(tpahereAllowList));
+        }
+        return request(req);
+    }
+
+    public CompletableFuture<JsonObject> setTpaConfig(
+            boolean autoAcceptTpa,
+            boolean acceptTpahere,
+            List<String> tpaAllowList,
+            List<String> tpahereAllowList) {
+        JsonObject req = op("set_tpa_config");
+        req.addProperty("autoAcceptTpa", autoAcceptTpa);
+        req.addProperty("acceptTpahere", acceptTpahere);
+        req.addProperty("tpaDelayMs", 0);
+        req.add("tpaAllowList", toJsonStringArray(tpaAllowList));
+        if (tpahereAllowList != null) {
+            req.add("tpahereAllowList", toJsonStringArray(tpahereAllowList));
+        }
+        return request(req);
+    }
+
+    private static JsonArray toJsonStringArray(List<String> items) {
+        JsonArray arr = new JsonArray();
+        if (items != null) {
+            for (String s : items) {
                 if (s != null && !s.isBlank()) {
                     arr.add(s.trim());
                 }
             }
-            req.add("tpaAllowList", arr);
         }
-        return request(req);
+        return arr;
     }
 
     public CompletableFuture<JsonObject> killBot(String botName) {

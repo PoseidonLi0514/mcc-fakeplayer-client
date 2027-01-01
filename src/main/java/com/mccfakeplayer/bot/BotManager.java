@@ -408,9 +408,8 @@ public final class BotManager {
             }
         }
 
-        Minecraft mc = Minecraft.getInstance();
-        String ownerName = mc.player != null ? mc.player.getGameProfile().name() : "";
-        List<String> allowList = ownerName.isBlank() ? List.of() : List.of(ownerName);
+        List<String> tpaAllowList = resolveTpaAllowList(cfg);
+        List<String> tpahereAllowList = resolveTpahereAllowList(cfg);
 
         BotInstance instance = new BotInstance(botName, serverAddress, tpHereOnJoin);
         if (restoreEntry != null) {
@@ -468,8 +467,9 @@ public final class BotManager {
                     botName,
                     serverAddress,
                     cfg.autoAcceptTpa,
-                    cfg.autoAcceptTpa,
-                    allowList,
+                    cfg.autoAcceptTpahere,
+                    tpaAllowList,
+                    tpahereAllowList,
                     cfg.autoReconnect
             ).whenComplete((json, err) -> {
                 if (err != null) {
@@ -486,6 +486,54 @@ public final class BotManager {
         });
 
         return null;
+    }
+
+    /**
+     * Live-updates TPA / TPAHERE allowlists and toggles on all currently running bots.
+     */
+    public void pushTpaConfigToDaemon() {
+        BotControlClient client = daemonClient;
+        if (client == null || !client.isConnected()) {
+            return;
+        }
+        ModConfig cfg = ModConfig.get();
+        client.setTpaConfig(
+                cfg.autoAcceptTpa,
+                cfg.autoAcceptTpahere,
+                resolveTpaAllowList(cfg),
+                resolveTpahereAllowList(cfg)
+        ).exceptionally(e -> null);
+    }
+
+    private static List<String> buildTrustedTpaNames(ModConfig cfg) {
+        Map<String, String> dedup = new LinkedHashMap<>();
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.player != null) {
+            String owner = mc.player.getGameProfile().name();
+            if (owner != null && !owner.isBlank()) {
+                dedup.put(owner.toLowerCase(Locale.ROOT), owner);
+            }
+        }
+        for (String extra : cfg.parseExtraTpaAllowList()) {
+            if (!"*".equals(extra)) {
+                dedup.putIfAbsent(extra.toLowerCase(Locale.ROOT), extra);
+            }
+        }
+        return new ArrayList<>(dedup.values());
+    }
+
+    private static List<String> resolveTpaAllowList(ModConfig cfg) {
+        if (cfg.allowAllTpa || cfg.isWildcardTpaAllowList()) {
+            return List.of();
+        }
+        return buildTrustedTpaNames(cfg);
+    }
+
+    private static List<String> resolveTpahereAllowList(ModConfig cfg) {
+        if (cfg.isWildcardTpaAllowList()) {
+            return List.of();
+        }
+        return buildTrustedTpaNames(cfg);
     }
 
     /**

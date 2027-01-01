@@ -6,7 +6,7 @@
 - **纯客户端模组**：服务端无需安装 Carpet 或 GCA。
 - **超精简单进程多假人服务端**：所有假人运行在同一个 `Mcc.BotServer.exe` 进程内，共享协议数据，秒级启动、多开路标内存极低。
 - **Carpet 对齐的 `use` / `attack`**：严格遵循 `gnembon/fabric-carpet` 的 `EntityPlayerActionPack`（20 TPS 顺序执行、精确实体 AABB 射线、`attack continuous` 仅挖方块、`attack interval` 打怪、`use continuous` 副手自动吃食物且不阻断满饱食攻击）。
-- **路标模式**：默认不自动 TP（`/cbot <名> spawn stay|waypoint`），假人原地挂机驻留，自动同意你发出的 `/tpa` 与 `/tpahere`，死亡自动重生。
+- **路标模式与分离式 TPA 权限**：默认不自动 TP（`/cbot <名> spawn stay|waypoint`），假人原地挂机驻留、死亡自动重生；默认 `/tpa` 允许**所有人**自动同意（公共路标），`/tpahere` 仅允许**本人 + 白名单好友**（防止陌生人拉走假人），且在 `/cbot config` 中保存后实时热生效到全部在线假人。
 - **精准视角瞄准 (`look`)**：支持看向你鼠标准星所指的**方块或实体**（最高 64 格）、看向最近实体/盔甲架（自动对准实体碰撞箱中心）、复制你的视角、指定坐标/角度或 Carpet 六方向。
 - **一键下线 / 一键上线（假人名单持久化）**：按服务器自动保存假人名单（`.minecraft/config/mccfakeplayer-bots.json`）及其 `attack`/`use`/`sneak` 运行状态；点击「一键下线」（或 `/cbot all offline`）会保存名单、断开全部假人并停止 `Mcc.BotServer.exe`（解除文件占用，便于更新替换），后续点击「一键上线」（或 `/cbot all online`）即按**原地路标模式**错峰恢复登录并自动还原动作状态。
 - **GCA 对齐的背包与 `/enderchest` 末影箱编辑**：

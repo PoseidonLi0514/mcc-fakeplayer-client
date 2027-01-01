@@ -35,8 +35,17 @@ public final class ModConfig {
     /** Stagger delay in milliseconds between bots during batch one-click restore (helps avoid server connection-throttle). */
     public int batchSpawnDelayMs = 1200;
 
-    /** Whether bots auto-accept /tpa and /tpahere requests from the owning player. */
+    /** Whether bots auto-accept incoming /tpa requests. */
     public boolean autoAcceptTpa = true;
+
+    /** Whether ANY player can /tpa to bots (public waypoint mode). When false, only owner + tpaAllowList can /tpa. */
+    public boolean allowAllTpa = true;
+
+    /** Whether bots auto-accept /tpahere requests (restricted to owner + tpaAllowList unless '*' is specified). */
+    public boolean autoAcceptTpahere = true;
+
+    /** Extra trusted player names allowed to /tpahere bots (and /tpa when allowAllTpa=false), comma/space-separated. */
+    public String tpaAllowList = "";
 
     /** Whether spawned bots should auto-reconnect on disconnect. */
     public boolean autoReconnect = false;
@@ -79,6 +88,7 @@ public final class ModConfig {
     public void sanitize() {
         if (mccPath == null) mccPath = "";
         if (botPrefix == null) botPrefix = "";
+        if (tpaAllowList == null) tpaAllowList = "";
         if (extraArgs == null) extraArgs = "";
         if (enderChestCommand == null || enderChestCommand.isBlank()) {
             enderChestCommand = "/enderchest";
@@ -90,6 +100,29 @@ public final class ModConfig {
         }
         tpHereDelayMs = Math.max(50, Math.min(10_000, tpHereDelayMs));
         batchSpawnDelayMs = Math.max(0, Math.min(30_000, batchSpawnDelayMs));
+    }
+
+    public boolean isWildcardTpaAllowList() {
+        for (String token : parseExtraTpaAllowList()) {
+            if ("*".equals(token)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public List<String> parseExtraTpaAllowList() {
+        if (tpaAllowList == null || tpaAllowList.isBlank()) {
+            return List.of();
+        }
+        List<String> result = new ArrayList<>();
+        for (String part : tpaAllowList.split("[,，;；\\s]+")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                result.add(trimmed);
+            }
+        }
+        return result;
     }
 
     public void save() {
