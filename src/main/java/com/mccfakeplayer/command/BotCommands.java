@@ -11,20 +11,48 @@ import com.mojang.brigadier.arguments.DoubleArgumentType;
 import com.mojang.brigadier.arguments.FloatArgumentType;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
 import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.suggestion.SuggestionProvider;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Collection;
+import java.util.List;
 
 /**
- * Registers client-side {@code /cbot} commands replicating Carpet fake player controls via headless MCC 2.0 bots.
+ * Registers client-side {@code /cbot <name> <action>} commands (matching Carpet's {@code /player <name> <action>} layout)
+ * with tab-completion for active bot names.
  */
 public final class BotCommands {
+    private static final SuggestionProvider<FabricClientCommandSource> SUGGEST_BOTS = (ctx, builder) ->
+            SharedSuggestionProvider.suggest(
+                    BotManager.get().allBots().stream()
+                            .filter(BotInstance::isAlive)
+                            .map(bot -> bot.name)
+                            .toList(),
+                    builder);
+
+    private static final SuggestionProvider<FabricClientCommandSource> SUGGEST_ENTITY_TYPES = (ctx, builder) ->
+            SharedSuggestionProvider.suggest(
+                    List.of(
+                            "armor_stand",
+                            "zombified_piglin",
+                            "zombie",
+                            "skeleton",
+                            "creeper",
+                            "blaze",
+                            "wither_skeleton",
+                            "enderman",
+                            "iron_golem",
+                            "villager",
+                            "player"),
+                    builder);
+
     private BotCommands() {
     }
 
@@ -59,8 +87,25 @@ public final class BotCommands {
                     }
                     return bots.size();
                 }))
-                .then(ClientCommands.literal("spawn")
-                        .then(ClientCommands.argument("name", StringArgumentType.word())
+                .then(ClientCommands.literal("all")
+                        .then(ClientCommands.literal("tpahere").executes(ctx -> {
+                            BotManager.get().sendTpHereAll();
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("stop").executes(ctx -> {
+                            for (BotInstance bot : BotManager.get().allBots()) {
+                                bot.control.stopAll();
+                            }
+                            ctx.getSource().sendFeedback(Component.literal("§e[MCCBot] §f已停止所有假人的攻击/使用动作。"));
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("kill").executes(ctx -> {
+                            BotManager.get().killAll();
+                            return 1;
+                        })))
+                .then(ClientCommands.argument("name", StringArgumentType.word())
+                        .suggests(SUGGEST_BOTS)
+                        .then(ClientCommands.literal("spawn")
                                 .executes(ctx -> doSpawn(ctx.getSource(),
                                         StringArgumentType.getString(ctx, "name"),
                                         ModConfig.get().defaultTpHere))
@@ -69,20 +114,14 @@ public final class BotCommands {
                                 .then(ClientCommands.literal("tp").executes(ctx ->
                                         doSpawn(ctx.getSource(), StringArgumentType.getString(ctx, "name"), true)))
                                 .then(ClientCommands.literal("stay").executes(ctx ->
-                                        doSpawn(ctx.getSource(), StringArgumentType.getString(ctx, "name"), false)))))
-                .then(ClientCommands.literal("tpahere")
-                        .then(ClientCommands.literal("all").executes(ctx -> {
-                            BotManager.get().sendTpHereAll();
-                            return 1;
-                        }))
-                        .then(ClientCommands.argument("name", StringArgumentType.word()).executes(ctx -> {
+                                        doSpawn(ctx.getSource(), StringArgumentType.getString(ctx, "name"), false))))
+                        .then(ClientCommands.literal("tpahere").executes(ctx -> {
                             String raw = StringArgumentType.getString(ctx, "name");
                             BotInstance bot = BotManager.get().getBot(raw);
                             BotManager.get().sendTpHere(bot != null ? bot.name : raw);
                             return 1;
-                        })))
-                .then(ClientCommands.literal("look")
-                        .then(ClientCommands.argument("name", StringArgumentType.word())
+                        }))
+                        .then(ClientCommands.literal("look")
                                 .then(ClientCommands.literal("here").executes(ctx -> {
                                     BotInstance bot = requireBot(ctx.getSource(), StringArgumentType.getString(ctx, "name"));
                                     LocalPlayer player = Minecraft.getInstance().player;
@@ -92,22 +131,32 @@ public final class BotCommands {
                                                     e == null ? "§a[MCCBot] §f已让 §e" + bot.name + " §f看向你。" : "§c[MCCBot] §f" + e.getMessage()));
                                     return 1;
                                 }))
-                                .then(ClientCommands.literal("copy").executes(ctx -> doCopyLook(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
-                                .then(ClientCommands.literal("me").executes(ctx -> doCopyLook(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
-                                .then(ClientCommands.literal("target").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
-                                .then(ClientCommands.literal("crosshair").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
-                                .then(ClientCommands.literal("aim").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
-                                .then(ClientCommands.literal("stand").executes(ctx -> doLookEntity(ctx.getSource(), StringArgumentType.getString(ctx, "name"), "armor_stand")))
+                                .then(ClientCommands.literal("copy").executes(ctx ->
+                                        doCopyLook(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("me").executes(ctx ->
+                                        doCopyLook(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("target").executes(ctx ->
+                                        doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("crosshair").executes(ctx ->
+                                        doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("aim").executes(ctx ->
+                                        doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("stand").executes(ctx ->
+                                        doLookEntity(ctx.getSource(), StringArgumentType.getString(ctx, "name"), "armor_stand")))
                                 .then(ClientCommands.literal("entity")
                                         .executes(ctx -> doLookEntity(ctx.getSource(), StringArgumentType.getString(ctx, "name"), ""))
-                                        .then(ClientCommands.argument("type", StringArgumentType.word()).executes(ctx ->
-                                                doLookEntity(ctx.getSource(),
+                                        .then(ClientCommands.argument("type", StringArgumentType.word())
+                                                .suggests(SUGGEST_ENTITY_TYPES)
+                                                .executes(ctx -> doLookEntity(ctx.getSource(),
                                                         StringArgumentType.getString(ctx, "name"),
                                                         StringArgumentType.getString(ctx, "type")))))
                                 .then(ClientCommands.literal("at")
-                                        .then(ClientCommands.literal("target").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
-                                        .then(ClientCommands.literal("crosshair").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
-                                        .then(ClientCommands.literal("aim").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                        .then(ClientCommands.literal("target").executes(ctx ->
+                                                doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                        .then(ClientCommands.literal("crosshair").executes(ctx ->
+                                                doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                        .then(ClientCommands.literal("aim").executes(ctx ->
+                                                doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
                                         .then(ClientCommands.argument("x", DoubleArgumentType.doubleArg())
                                                 .then(ClientCommands.argument("y", DoubleArgumentType.doubleArg())
                                                         .then(ClientCommands.argument("z", DoubleArgumentType.doubleArg())
@@ -133,9 +182,8 @@ public final class BotCommands {
                                                             .whenComplete((j, e) -> BotManager.notifyPlayer(
                                                                     e == null ? "§a[MCCBot] §f已设置 §e" + bot.name + " §f视角。" : "§c[MCCBot] §f" + e.getMessage()));
                                                     return 1;
-                                                })))))
-                .then(ClientCommands.literal("attack")
-                        .then(ClientCommands.argument("name", StringArgumentType.word())
+                                                }))))
+                        .then(ClientCommands.literal("attack")
                                 .executes(ctx -> doAction(ctx.getSource(), StringArgumentType.getString(ctx, "name"), true, "once", 1))
                                 .then(ClientCommands.literal("once").executes(ctx ->
                                         doAction(ctx.getSource(), StringArgumentType.getString(ctx, "name"), true, "once", 1)))
@@ -149,9 +197,8 @@ public final class BotCommands {
                                                         StringArgumentType.getString(ctx, "name"),
                                                         true,
                                                         "interval",
-                                                        IntegerArgumentType.getInteger(ctx, "ticks")))))))
-                .then(ClientCommands.literal("use")
-                        .then(ClientCommands.argument("name", StringArgumentType.word())
+                                                        IntegerArgumentType.getInteger(ctx, "ticks"))))))
+                        .then(ClientCommands.literal("use")
                                 .executes(ctx -> doAction(ctx.getSource(), StringArgumentType.getString(ctx, "name"), false, "once", 1))
                                 .then(ClientCommands.literal("once").executes(ctx ->
                                         doAction(ctx.getSource(), StringArgumentType.getString(ctx, "name"), false, "once", 1)))
@@ -165,41 +212,26 @@ public final class BotCommands {
                                                         StringArgumentType.getString(ctx, "name"),
                                                         false,
                                                         "interval",
-                                                        IntegerArgumentType.getInteger(ctx, "ticks")))))))
-                .then(ClientCommands.literal("stop")
-                        .then(ClientCommands.literal("all").executes(ctx -> {
-                            for (BotInstance bot : BotManager.get().allBots()) {
-                                bot.control.stopAll();
-                            }
-                            ctx.getSource().sendFeedback(Component.literal("§e[MCCBot] §f已停止所有假人的攻击/使用动作。"));
-                            return 1;
-                        }))
-                        .then(ClientCommands.argument("name", StringArgumentType.word()).executes(ctx -> {
+                                                        IntegerArgumentType.getInteger(ctx, "ticks"))))))
+                        .then(ClientCommands.literal("stop").executes(ctx -> {
                             BotInstance bot = requireBot(ctx.getSource(), StringArgumentType.getString(ctx, "name"));
                             if (bot == null) return 0;
                             bot.control.stopAll();
                             ctx.getSource().sendFeedback(Component.literal("§e[MCCBot] §f已停止 §e" + bot.name + " §f的所有动作。"));
                             return 1;
-                        })))
-                .then(ClientCommands.literal("inv")
-                        .then(ClientCommands.argument("name", StringArgumentType.word()).executes(ctx -> {
+                        }))
+                        .then(ClientCommands.literal("inv").executes(ctx -> {
                             BotInstance bot = requireBot(ctx.getSource(), StringArgumentType.getString(ctx, "name"));
                             if (bot == null) return 0;
                             Minecraft mc = Minecraft.getInstance();
                             mc.execute(() -> mc.gui.setScreen(new BotInventoryScreen(null, bot)));
                             return 1;
-                        })))
-                .then(ClientCommands.literal("kill")
-                        .then(ClientCommands.literal("all").executes(ctx -> {
-                            BotManager.get().killAll();
-                            return 1;
                         }))
-                        .then(ClientCommands.argument("name", StringArgumentType.word()).executes(ctx -> {
+                        .then(ClientCommands.literal("kill").executes(ctx -> {
                             BotManager.get().kill(StringArgumentType.getString(ctx, "name"));
                             return 1;
-                        })))
-                .then(ClientCommands.literal("cmd")
-                        .then(ClientCommands.argument("name", StringArgumentType.word())
+                        }))
+                        .then(ClientCommands.literal("cmd")
                                 .then(ClientCommands.argument("command", StringArgumentType.greedyString()).executes(ctx -> {
                                     BotInstance bot = requireBot(ctx.getSource(), StringArgumentType.getString(ctx, "name"));
                                     if (bot == null) return 0;

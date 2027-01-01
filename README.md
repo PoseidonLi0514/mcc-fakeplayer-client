@@ -16,23 +16,27 @@
 3. 进游戏按 `O` 或执行 `/cbot config`，填入 `Mcc.Cli.exe` 路径 → 点「检测路径」→「保存配置」。
 4. 进入 `online-mode=false` 的服务器（若使用 `/tpahere`，服务端需安装 Essential Commands）。
 
-## 指令一览（`/cbot`）
+## 指令一览（`/cbot <名> <操作>`，支持 `<名>` Tab 补全）
 | 指令 | 说明 |
 | --- | --- |
 | `/cbot` / `/cbot gui` | 打开假人管理界面 |
 | `/cbot config` | 打开 MCC 路径与默认配置界面 |
-| `/cbot spawn <名>` | 召唤假人（默认跟随配置，路标模式保持出生点不动） |
-| `/cbot spawn <名> here`（或 `tp`） | 召唤假人，进服后自动发 `/tpahere <名>` 并秒同意 |
-| `/cbot spawn <名> stay` | 强制留在出生点 |
-| `/cbot tpahere <名\|all>` | 单个或批量错峰发送 `/tpahere` |
-| `/cbot look <名> here` / `at <x> <y> <z>` / `<yaw> <pitch>` | 设置假人朝向 |
-| `/cbot attack <名> once\|continuous\|interval <ticks>\|stop` | 控制攻击 |
-| `/cbot use <名> once\|continuous\|interval <ticks>\|stop` | 控制右键使用 |
-| `/cbot inv <名>` | 打开 GCA 样式背包编辑器 |
-| `/cbot stop <名\|all>` | 停止所有动作 |
-| `/cbot kill <名\|all>` | 断开并关闭假人进程 |
-| `/cbot list` | 查看在线假人及坐标 |
-| `/cbot cmd <名> <指令>` | 向假人 MCC 发送原始指令 |
+| `/cbot list` | 查看在线假人、坐标及最近攻击结果 |
+| `/cbot all tpahere` / `stop` / `kill` | 批量操作全部在线假人 |
+| `/cbot <名> spawn` | 召唤假人（默认跟随配置，路标模式保持出生点不动） |
+| `/cbot <名> spawn here`（或 `tp`） | 召唤假人，进服后自动发 `/tpahere <名>` 并秒同意 |
+| `/cbot <名> spawn stay` | 强制留在出生点 |
+| `/cbot <名> tpahere` | 向该假人发送 `/tpahere` |
+| `/cbot <名> look target`（`crosshair`/`aim`/`at target`） | 看向你准星指着的方块/实体 |
+| `/cbot <名> look stand` / `entity [类型]` | 自动瞄准附近盔甲架 / 指定实体 |
+| `/cbot <名> look copy`（或 `me`） | 复制你的当前 `yaw`/`pitch` |
+| `/cbot <名> look here` / `at <x> <y> <z>` / `<yaw> <pitch>` | 看向你/指定坐标/指定角度 |
+| `/cbot <名> attack [once\|continuous\|interval <ticks>\|stop]` | 控制攻击（没目标时安全挥空刀） |
+| `/cbot <名> use [once\|continuous\|interval <ticks>\|stop]` | 控制右键使用 |
+| `/cbot <名> inv` | 打开 GCA 样式背包编辑器 |
+| `/cbot <名> stop` | 停止该假人的所有动作 |
+| `/cbot <名> kill` | 断开并关闭该假人进程 |
+| `/cbot <名> cmd <指令>` | 向假人 MCC 发送原始指令 |
 
 ## 构建
 需要 **JDK 25**：
