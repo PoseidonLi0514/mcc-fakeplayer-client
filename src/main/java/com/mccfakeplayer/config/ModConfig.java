@@ -32,6 +32,9 @@ public final class ModConfig {
     /** Delay in milliseconds between batch /tpahere commands. */
     public int tpHereDelayMs = 400;
 
+    /** Stagger delay in milliseconds between bots during batch one-click restore (helps avoid server connection-throttle). */
+    public int batchSpawnDelayMs = 1200;
+
     /** Whether bots auto-accept /tpa and /tpahere requests from the owning player. */
     public boolean autoAcceptTpa = true;
 
@@ -86,6 +89,7 @@ public final class ModConfig {
             }
         }
         tpHereDelayMs = Math.max(50, Math.min(10_000, tpHereDelayMs));
+        batchSpawnDelayMs = Math.max(0, Math.min(30_000, batchSpawnDelayMs));
     }
 
     public void save() {

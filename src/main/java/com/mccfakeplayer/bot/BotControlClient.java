@@ -191,16 +191,30 @@ public final class BotControlClient implements Closeable {
     }
 
     public CompletableFuture<JsonObject> attack(String botName, String mode, int intervalTicks) {
+        return attack(botName, mode, intervalTicks, 0);
+    }
+
+    public CompletableFuture<JsonObject> attack(String botName, String mode, int intervalTicks, int offsetTicks) {
         JsonObject req = botOp("attack", botName);
         req.addProperty("mode", mode);
         req.addProperty("intervalTicks", intervalTicks);
+        if (offsetTicks > 0) {
+            req.addProperty("offsetTicks", offsetTicks);
+        }
         return request(req);
     }
 
     public CompletableFuture<JsonObject> use(String botName, String mode, int intervalTicks) {
+        return use(botName, mode, intervalTicks, 0);
+    }
+
+    public CompletableFuture<JsonObject> use(String botName, String mode, int intervalTicks, int offsetTicks) {
         JsonObject req = botOp("use", botName);
         req.addProperty("mode", mode);
         req.addProperty("intervalTicks", intervalTicks);
+        if (offsetTicks > 0) {
+            req.addProperty("offsetTicks", offsetTicks);
+        }
         return request(req);
     }
 

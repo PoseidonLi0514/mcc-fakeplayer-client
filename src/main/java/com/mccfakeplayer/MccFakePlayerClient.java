@@ -34,6 +34,8 @@ public final class MccFakePlayerClient implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         ModConfig.get();
+        // Load persisted bot roster early (and auto-import old bot-server.log before any daemon starts).
+        BotManager.get();
 
         KeyMapping.Category category = KeyMapping.Category.register(Identifier.fromNamespaceAndPath(MOD_ID, "main"));
         openManagerKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(

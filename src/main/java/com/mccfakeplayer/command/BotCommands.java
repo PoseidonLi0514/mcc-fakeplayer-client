@@ -3,6 +3,7 @@ package com.mccfakeplayer.command;
 import com.mccfakeplayer.bot.BotControlClient;
 import com.mccfakeplayer.bot.BotInstance;
 import com.mccfakeplayer.bot.BotManager;
+import com.mccfakeplayer.bot.SavedBotRoster;
 import com.mccfakeplayer.config.ModConfig;
 import com.mccfakeplayer.gui.BotEnderChestScreen;
 import com.mccfakeplayer.gui.BotInventoryScreen;
@@ -40,6 +41,13 @@ public final class BotCommands {
                     BotManager.get().allBots().stream()
                             .filter(BotInstance::isAlive)
                             .map(bot -> bot.name)
+                            .toList(),
+                    builder);
+
+    private static final SuggestionProvider<FabricClientCommandSource> SUGGEST_SAVED_BOTS = (ctx, builder) ->
+            SharedSuggestionProvider.suggest(
+                    BotManager.get().getSavedBotsForCurrentServer().stream()
+                            .map(entry -> entry.name)
                             .toList(),
                     builder);
 
@@ -95,6 +103,30 @@ public final class BotCommands {
                     return bots.size();
                 }))
                 .then(ClientCommands.literal("all")
+                        .then(ClientCommands.literal("offline").executes(ctx -> {
+                            BotManager.get().offlineAll();
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("online").executes(ctx -> {
+                            String err = BotManager.get().onlineAll();
+                            if (err != null) {
+                                ctx.getSource().sendError(Component.literal("[MCCBot] " + err));
+                                return 0;
+                            }
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("restore").executes(ctx -> {
+                            String err = BotManager.get().onlineAll();
+                            if (err != null) {
+                                ctx.getSource().sendError(Component.literal("[MCCBot] " + err));
+                                return 0;
+                            }
+                            return 1;
+                        }))
+                        .then(ClientCommands.literal("save").executes(ctx -> {
+                            BotManager.get().saveCurrentRoster();
+                            return 1;
+                        }))
                         .then(ClientCommands.literal("tpahere").executes(ctx -> {
                             BotManager.get().sendTpHereAll();
                             return 1;
@@ -112,6 +144,62 @@ public final class BotCommands {
                         .then(ClientCommands.literal("kill").executes(ctx -> {
                             BotManager.get().killAll();
                             return 1;
+                        })))
+                .then(ClientCommands.literal("saved")
+                        .executes(ctx -> listSavedBots(ctx.getSource()))
+                        .then(ClientCommands.literal("list").executes(ctx -> listSavedBots(ctx.getSource())))
+                        .then(ClientCommands.literal("add")
+                                .then(ClientCommands.argument("name", StringArgumentType.word()).executes(ctx -> {
+                                    String addr = BotManager.get().resolveCurrentServerAddress();
+                                    if (addr == null) {
+                                        ctx.getSource().sendError(Component.literal("[MCCBot] 当前未连接到多人服务器。"));
+                                        return 0;
+                                    }
+                                    String name = BotManager.get().resolveFullName(StringArgumentType.getString(ctx, "name"));
+                                    if (!name.matches("[A-Za-z0-9_]{1,16}")) {
+                                        ctx.getSource().sendError(Component.literal("[MCCBot] 假人名不合法（仅支持 1-16 位字母、数字、下划线）。"));
+                                        return 0;
+                                    }
+                                    boolean added = BotManager.get().roster().addManualBot(addr, name);
+                                    ctx.getSource().sendFeedback(Component.literal(added
+                                            ? "§a[MCCBot] §f已添加 §e" + name + " §f到当前服务器的保存名单。"
+                                            : "§e[MCCBot] §f假人 §e" + name + " §f已在保存名单中。"));
+                                    return added ? 1 : 0;
+                                })))
+                        .then(ClientCommands.literal("remove")
+                                .then(ClientCommands.argument("name", StringArgumentType.word())
+                                        .suggests(SUGGEST_SAVED_BOTS)
+                                        .executes(ctx -> {
+                                            String addr = BotManager.get().resolveCurrentServerAddress();
+                                            if (addr == null) {
+                                                ctx.getSource().sendError(Component.literal("[MCCBot] 当前未连接到多人服务器。"));
+                                                return 0;
+                                            }
+                                            String raw = StringArgumentType.getString(ctx, "name");
+                                            boolean removed = BotManager.get().roster().removeBot(addr, raw);
+                                            if (!removed) {
+                                                String resolved = BotManager.get().resolveFullName(raw);
+                                                if (!resolved.equals(raw)) {
+                                                    removed = BotManager.get().roster().removeBot(addr, resolved);
+                                                }
+                                            }
+                                            ctx.getSource().sendFeedback(Component.literal(removed
+                                                    ? "§e[MCCBot] §f已从保存名单移除 §e" + raw
+                                                    : "§c[MCCBot] §f保存名单中未找到 §e" + raw));
+                                            return removed ? 1 : 0;
+                                        })))
+                        .then(ClientCommands.literal("clear").executes(ctx -> {
+                            String addr = BotManager.get().resolveCurrentServerAddress();
+                            if (addr == null) {
+                                ctx.getSource().sendError(Component.literal("[MCCBot] 当前未连接到多人服务器。"));
+                                return 0;
+                            }
+                            int cleared = BotManager.get().roster().clearServer(addr);
+                            ctx.getSource().sendFeedback(Component.literal("§e[MCCBot] §f已清空当前服务器的保存名单 (" + cleared + ")。"));
+                            return cleared;
+                        }))
+                        .then(ClientCommands.literal("importlog").executes(ctx -> {
+                            return BotManager.get().importFromLog();
                         })))
                 .then(ClientCommands.argument("name", StringArgumentType.word())
                         .suggests(SUGGEST_BOTS)
@@ -284,6 +372,29 @@ public final class BotCommands {
                                                     e == null ? "§a[MCCBot] §f已发送指令到 §e" + bot.name : "§c[MCCBot] §f" + e.getMessage()));
                                     return 1;
                                 })))));
+    }
+
+    private static int listSavedBots(FabricClientCommandSource source) {
+        String addr = BotManager.get().resolveCurrentServerAddress();
+        if (addr == null) {
+            source.sendError(Component.literal("[MCCBot] 当前未连接到多人服务器。"));
+            return 0;
+        }
+        List<SavedBotRoster.SavedBotEntry> saved = BotManager.get().roster().getForServer(addr);
+        if (saved.isEmpty()) {
+            source.sendFeedback(Component.literal("§e[MCCBot] §f当前服务器 (" + addr + ") 暂无已保存的假人名单。"));
+            return 0;
+        }
+        source.sendFeedback(Component.literal("§a[MCCBot] §f当前服务器已保存的假人 (" + saved.size() + ")，输入 §e/cbot all online §f一键原地恢复:"));
+        for (SavedBotRoster.SavedBotEntry entry : saved) {
+            BotInstance live = BotManager.get().getBot(entry.name);
+            String state = live != null && live.isAlive() ? "§a[在线]" : "§7[离线]";
+            String actions = entry.actionSummary();
+            source.sendFeedback(Component.literal(
+                    "  §e" + entry.name + " " + state + " §7坐标: " + entry.formattedPosition()
+                            + (actions.isEmpty() ? "" : " §b[" + actions + "]")));
+        }
+        return saved.size();
     }
 
     private static int openEnderChest(FabricClientCommandSource source, String name) {

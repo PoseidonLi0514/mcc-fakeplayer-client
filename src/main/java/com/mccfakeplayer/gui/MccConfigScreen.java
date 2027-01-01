@@ -17,6 +17,7 @@ public final class MccConfigScreen extends Screen {
     private EditBox pathBox;
     private EditBox prefixBox;
     private EditBox delayBox;
+    private EditBox batchSpawnDelayBox;
     private EditBox enderChestCmdBox;
     private boolean defaultTpHere;
     private boolean autoAcceptTpa;
@@ -58,17 +59,22 @@ public final class MccConfigScreen extends Screen {
         }).bounds(centerX + 96, y, 54, 20).build());
 
         y += 34;
-        this.prefixBox = new EditBox(this.font, centerX - 150, y, 92, 20, Component.literal("Bot Prefix"));
+        this.prefixBox = new EditBox(this.font, centerX - 150, y, 64, 20, Component.literal("Bot Prefix"));
         this.prefixBox.setMaxLength(12);
         this.prefixBox.setValue(cfg.botPrefix);
         this.addRenderableWidget(this.prefixBox);
 
-        this.delayBox = new EditBox(this.font, centerX - 50, y, 92, 20, Component.literal("tpahere Delay (ms)"));
+        this.delayBox = new EditBox(this.font, centerX - 80, y, 64, 20, Component.literal("tpahere Delay (ms)"));
         this.delayBox.setMaxLength(6);
         this.delayBox.setValue(String.valueOf(cfg.tpHereDelayMs));
         this.addRenderableWidget(this.delayBox);
 
-        this.enderChestCmdBox = new EditBox(this.font, centerX + 50, y, 100, 20, Component.literal("EnderChest Command"));
+        this.batchSpawnDelayBox = new EditBox(this.font, centerX - 10, y, 68, 20, Component.literal("Batch Online Delay (ms)"));
+        this.batchSpawnDelayBox.setMaxLength(6);
+        this.batchSpawnDelayBox.setValue(String.valueOf(cfg.batchSpawnDelayMs));
+        this.addRenderableWidget(this.batchSpawnDelayBox);
+
+        this.enderChestCmdBox = new EditBox(this.font, centerX + 64, y, 86, 20, Component.literal("EnderChest Command"));
         this.enderChestCmdBox.setMaxLength(64);
         this.enderChestCmdBox.setValue(cfg.enderChestCommand);
         this.addRenderableWidget(this.enderChestCmdBox);
@@ -124,6 +130,10 @@ public final class MccConfigScreen extends Screen {
             cfg.tpHereDelayMs = Integer.parseInt(this.delayBox.getValue().trim());
         } catch (NumberFormatException ignored) {
         }
+        try {
+            cfg.batchSpawnDelayMs = Integer.parseInt(this.batchSpawnDelayBox.getValue().trim());
+        } catch (NumberFormatException ignored) {
+        }
         cfg.defaultTpHere = this.defaultTpHere;
         cfg.autoAcceptTpa = this.autoAcceptTpa;
         cfg.autoReconnect = this.autoReconnect;
@@ -144,8 +154,9 @@ public final class MccConfigScreen extends Screen {
         graphics.text(this.font, Component.literal("精简版服务端路径 (Mcc.BotServer.exe / Mcc.BotServer / .dll):"),
                 centerX - 150, 25, 0xFFCCCCCC);
         graphics.text(this.font, Component.literal("假人前缀:"), centerX - 150, 60, 0xFFCCCCCC);
-        graphics.text(this.font, Component.literal("TP间隔(ms):"), centerX - 50, 60, 0xFFCCCCCC);
-        graphics.text(this.font, Component.literal("末影箱指令:"), centerX + 50, 60, 0xFFCCCCCC);
+        graphics.text(this.font, Component.literal("TP间隔(ms):"), centerX - 80, 60, 0xFFCCCCCC);
+        graphics.text(this.font, Component.literal("上线间隔:"), centerX - 10, 60, 0xFFCCCCCC);
+        graphics.text(this.font, Component.literal("末影箱指令:"), centerX + 64, 60, 0xFFCCCCCC);
 
         if (!this.statusMessage.isEmpty()) {
             graphics.centeredText(this.font, Component.literal(this.statusMessage), centerX, 224, this.statusColor);

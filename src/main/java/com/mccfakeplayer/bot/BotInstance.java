@@ -12,6 +12,11 @@ public final class BotInstance {
     public final String name;
     public final String serverAddress;
     public final AtomicBoolean tpHerePending;
+    public final AtomicBoolean restorePending = new AtomicBoolean(false);
+
+    public volatile String restoreAttackMode = "stopped";
+    public volatile String restoreUseMode = "stopped";
+    public volatile boolean restoreSneaking = false;
 
     public volatile String status = "STARTING";
     public volatile boolean hasSpawned = false;
@@ -39,6 +44,24 @@ public final class BotInstance {
         this.name = name;
         this.serverAddress = serverAddress;
         this.tpHerePending = new AtomicBoolean(tpHereOnJoin);
+    }
+
+    public void setPendingRestore(SavedBotRoster.SavedBotEntry entry) {
+        if (entry == null || !entry.hasActionsToRestore()) {
+            this.restorePending.set(false);
+            this.restoreAttackMode = "stopped";
+            this.restoreUseMode = "stopped";
+            this.restoreSneaking = false;
+            return;
+        }
+        this.restoreAttackMode = entry.attackMode;
+        this.restoreUseMode = entry.useMode;
+        this.restoreSneaking = entry.sneaking;
+        this.restorePending.set(true);
+    }
+
+    public boolean isDisconnected() {
+        return "DISCONNECTED".equalsIgnoreCase(status);
     }
 
     public boolean isAlive() {
