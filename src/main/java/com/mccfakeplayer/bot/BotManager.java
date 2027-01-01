@@ -138,8 +138,6 @@ public final class BotManager {
         cmd.add(botName);
         cmd.add("-");
         cmd.add(serverAddress);
-        cmd.add("--auth");
-        cmd.add("offline");
         cmd.add("--configurations");
         cmd.add(configDir.toAbsolutePath().toString());
         cmd.add("--console.general.consolemode=classic");

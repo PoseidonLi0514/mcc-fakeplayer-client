@@ -161,6 +161,15 @@ public final class BotControlClient implements Closeable {
         return request(req);
     }
 
+    public CompletableFuture<JsonObject> lookEntity(String typeFilter, double radius) {
+        JsonObject req = op("look_entity");
+        if (typeFilter != null && !typeFilter.isBlank()) {
+            req.addProperty("type", typeFilter.trim());
+        }
+        req.addProperty("radius", radius);
+        return request(req);
+    }
+
     public CompletableFuture<JsonObject> attack(String mode, int intervalTicks) {
         JsonObject req = op("attack");
         req.addProperty("mode", mode);

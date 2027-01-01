@@ -16,6 +16,8 @@ import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 
 import java.util.Collection;
 
@@ -53,7 +55,7 @@ public final class BotCommands {
                     for (BotInstance b : bots) {
                         ctx.getSource().sendFeedback(Component.literal(
                                 "  §e" + b.name + " §7[" + b.status + "] 坐标: " + b.formattedPosition()
-                                        + " 攻击:" + b.attackMode + " 使用:" + b.useMode));
+                                        + " 攻击:" + b.attackMode + "(" + b.lastAttack + ") 使用:" + b.useMode));
                     }
                     return bots.size();
                 }))
@@ -90,7 +92,22 @@ public final class BotCommands {
                                                     e == null ? "§a[MCCBot] §f已让 §e" + bot.name + " §f看向你。" : "§c[MCCBot] §f" + e.getMessage()));
                                     return 1;
                                 }))
+                                .then(ClientCommands.literal("copy").executes(ctx -> doCopyLook(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("me").executes(ctx -> doCopyLook(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("target").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("crosshair").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("aim").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                .then(ClientCommands.literal("stand").executes(ctx -> doLookEntity(ctx.getSource(), StringArgumentType.getString(ctx, "name"), "armor_stand")))
+                                .then(ClientCommands.literal("entity")
+                                        .executes(ctx -> doLookEntity(ctx.getSource(), StringArgumentType.getString(ctx, "name"), ""))
+                                        .then(ClientCommands.argument("type", StringArgumentType.word()).executes(ctx ->
+                                                doLookEntity(ctx.getSource(),
+                                                        StringArgumentType.getString(ctx, "name"),
+                                                        StringArgumentType.getString(ctx, "type")))))
                                 .then(ClientCommands.literal("at")
+                                        .then(ClientCommands.literal("target").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                        .then(ClientCommands.literal("crosshair").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
+                                        .then(ClientCommands.literal("aim").executes(ctx -> doLookAtCrosshair(ctx.getSource(), StringArgumentType.getString(ctx, "name"))))
                                         .then(ClientCommands.argument("x", DoubleArgumentType.doubleArg())
                                                 .then(ClientCommands.argument("y", DoubleArgumentType.doubleArg())
                                                         .then(ClientCommands.argument("z", DoubleArgumentType.doubleArg())
@@ -213,6 +230,62 @@ public final class BotCommands {
                     ? "§a[MCCBot] §f已设置 §e" + bot.name + " §f" + action + " = §b" + mode + ("interval".equals(mode) ? ":" + ticks : "")
                     : "§c[MCCBot] §f" + e.getMessage());
         });
+        return 1;
+    }
+
+    private static int doCopyLook(FabricClientCommandSource source, String name) {
+        BotInstance bot = requireBot(source, name);
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (bot == null || player == null) return 0;
+        float yaw = player.getYRot();
+        float pitch = player.getXRot();
+        bot.control.look(yaw, pitch)
+                .whenComplete((j, e) -> BotManager.notifyPlayer(
+                        e == null
+                                ? String.format("§a[MCCBot] §f已同步你的视角到 §e%s §7(yaw=%.1f, pitch=%.1f)", bot.name, yaw, pitch)
+                                : "§c[MCCBot] §f" + e.getMessage()));
+        return 1;
+    }
+
+    private static int doLookEntity(FabricClientCommandSource source, String name, String typeFilter) {
+        BotInstance bot = requireBot(source, name);
+        if (bot == null) return 0;
+        bot.control.lookEntity(typeFilter, 4.5)
+                .whenComplete((j, e) -> {
+                    if (e != null) {
+                        BotManager.notifyPlayer("§c[MCCBot] §f" + e.getMessage());
+                        return;
+                    }
+                    String typeId = j.has("typeId") ? j.get("typeId").getAsString() : typeFilter;
+                    BotManager.notifyPlayer("§a[MCCBot] §f已让 §e" + bot.name + " §f瞄准 §b" + typeId);
+                });
+        return 1;
+    }
+
+    public static void sendLookAtCrosshair(BotInstance bot) {
+        Minecraft mc = Minecraft.getInstance();
+        LocalPlayer player = mc.player;
+        if (bot == null || player == null) return;
+
+        HitResult hit = mc.hitResult;
+        if (hit == null || hit.getType() == HitResult.Type.MISS) {
+            hit = player.pick(64.0, 1.0F, false);
+        }
+        Vec3 target = (hit != null && hit.getType() != HitResult.Type.MISS)
+                ? hit.getLocation()
+                : player.getEyePosition().add(player.getLookAngle().scale(10.0));
+
+        bot.control.lookAt(target.x, target.y, target.z)
+                .whenComplete((j, e) -> BotManager.notifyPlayer(
+                        e == null
+                                ? String.format("§a[MCCBot] §f已让 §e%s §f看向你的准星点 §7(%.1f, %.1f, %.1f)", bot.name, target.x, target.y, target.z)
+                                : "§c[MCCBot] §f" + e.getMessage()));
+    }
+
+    private static int doLookAtCrosshair(FabricClientCommandSource source, String name) {
+        BotInstance bot = requireBot(source, name);
+        if (bot == null) return 0;
+        sendLookAtCrosshair(bot);
         return 1;
     }
 

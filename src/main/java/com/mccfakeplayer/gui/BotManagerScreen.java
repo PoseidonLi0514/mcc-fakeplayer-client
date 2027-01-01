@@ -61,26 +61,30 @@ public final class BotManagerScreen extends Screen {
             int rowY = y + i * 24;
 
             this.addRenderableWidget(Button.builder(Component.literal("TP"), btn -> BotManager.get().sendTpHere(bot.name))
-                    .bounds(centerX + 10, rowY, 28, 20).build());
+                    .bounds(centerX - 18, rowY, 24, 20).build());
 
-            this.addRenderableWidget(Button.builder(Component.literal("看我"), btn -> {
+            this.addRenderableWidget(Button.builder(Component.literal("看准星"), btn -> {
+                com.mccfakeplayer.command.BotCommands.sendLookAtCrosshair(bot);
+            }).bounds(centerX + 4, rowY, 40, 20).build());
+
+            this.addRenderableWidget(Button.builder(Component.literal("同视角"), btn -> {
                 Minecraft mc = Minecraft.getInstance();
                 if (mc.player != null) {
-                    bot.control.lookAt(mc.player.getX(), mc.player.getEyeY(), mc.player.getZ());
+                    bot.control.look(mc.player.getYRot(), mc.player.getXRot());
                 }
-            }).bounds(centerX + 41, rowY, 36, 20).build());
+            }).bounds(centerX + 46, rowY, 40, 20).build());
 
             this.addRenderableWidget(Button.builder(Component.literal("背包"), btn ->
                     Minecraft.getInstance().gui.setScreen(new BotInventoryScreen(this, bot)))
-                    .bounds(centerX + 80, rowY, 36, 20).build());
+                    .bounds(centerX + 88, rowY, 32, 20).build());
 
-            this.addRenderableWidget(Button.builder(Component.literal("停止"), btn -> bot.control.stopAll())
-                    .bounds(centerX + 119, rowY, 36, 20).build());
+            this.addRenderableWidget(Button.builder(Component.literal("停"), btn -> bot.control.stopAll())
+                    .bounds(centerX + 122, rowY, 26, 20).build());
 
             this.addRenderableWidget(Button.builder(Component.literal("§c杀"), btn -> {
                 BotManager.get().kill(bot.name);
                 rebuildLayout();
-            }).bounds(centerX + 158, rowY, 22, 20).build());
+            }).bounds(centerX + 150, rowY, 30, 20).build());
         }
 
         int bottomY = this.height - 28;
